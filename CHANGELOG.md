@@ -1,6 +1,6 @@
 # 升级维护记录（CHANGELOG）
 
-当前版本：**v1.0.3** ｜ 仓库：`clash-guard`（PRIVATE，仓库全名见 `git remote -v`）｜ 记录按时间正序，最新在末尾。
+当前版本：**v1.0.4** ｜ 仓库：`clash-guard`（PRIVATE，仓库全名见 `git remote -v`）｜ 记录按时间正序，最新在末尾。
 
 ## 维护规范
 
@@ -8,8 +8,8 @@
 
 1. 改前备份（本机脚本 + `.app` bundle + 状态文件），记录备份目录。
 2. 改动本机与仓库两份源码，保持内容一致（仓库侧必须过脱敏）。
-3. 跑语法校验 + 功能自检 + 零敏感审计，把**实际命令与结果**写进「验证」栏。
-4. 提交并推送，把短 commit hash 写进记录，便于 `git revert`。
+3. 跑语法校验 + `./clash-guard-ctl.sh 自检` + `python3 audit-secrets.py`，把**实际命令与结果**写进「验证」栏。
+4. 提交并推送，把短 commit hash 或版本 tag 写进记录，便于 `git revert`；发布版本同步打 `git tag vX.Y.Z`。
 5. 在本文件追加版本条目，与代码同一批提交推送。
 
 每条记录必填字段：
@@ -17,7 +17,7 @@
 | 字段 | 要求 |
 | --- | --- |
 | 版本 / 日期 | `vX.Y.Z` + `[YYYY-MM-DD]` |
-| Commit | 短 hash |
+| Commit | 短 hash 或版本 tag |
 | 变更分类 | `Added` / `Changed` / `Fixed` / `Security` / `Docs` |
 | 影响范围 | 是否触碰运行配置、调度、签名 bundle；是否影响出口 |
 | 验证 | 实际跑过的命令与观测结果，禁止写「应该没问题」 |
@@ -78,4 +78,15 @@
 - 背景：原有 `node --check` 只能查语法，`NODE_LABELS` 缺失是运行时错误，侥幸通过了校验；prune 这条独立路径也没有事务链路里已有的「智能出口组存在」断言。
 - 影响范围：**只改校验逻辑与工具，不触碰运行配置、调度、签名 bundle，不影响出口**。
 - 验证：`./clash-guard-ctl.sh 自检` 通过（30 节点 / 13 组 / 12382 规则 / 5 个变量齐全）；故意删除 `NODE_LABELS` 构造坏样本后，两道文本断言均报「缺少变量声明: NODE_LABELS」，运行时自检退出码 1 并报 `ReferenceError: NODE_LABELS is not defined`，健康脚本全部放行。
-- 回滚：备份 `~/.local/share/clash-guard-state/gate-20261114-115827/`；`git revert <本条 commit>`。
+- 回滚：备份 `~/.local/share/clash-guard-state/gate-20261114-115827/`；`git revert 20f4d58`。
+
+### v1.0.4 — [2026-11-14] 脱敏审计固化、版本 tag
+
+- Commit / Tag：`v1.0.4`（发布提交）；同时补打历史 tag `v1.0.0` → `59cf0df`、`v1.0.1` → `d67e32f`、`v1.0.2` → `e702248`、`v1.0.3` → `20f4d58`。
+- `Security`：新增 `audit-secrets.py`，把此前每次提交前临时手写的 inline 审计变成仓库内可复用工具；新增 `.githooks/pre-commit`，提交时自动审计暂存区、命中即阻断。规则只检测通用特征（订阅 URL/token、UUID、凭证赋值、本机绝对路径、非公共 IPv4、运行时数据文件名与扩展名），不硬编码任何真实订阅域名、UID 或用户名，脚本自身零命中。
+- `Changed`：维护规范第 3 步改为调用 `audit-secrets.py`，第 4 步要求发布时同步打 tag；Commit 字段允许写版本 tag；v1.0.3 的回滚占位补成明确 hash。
+- `Docs`：README 文件清单补两个新文件；「安全与隐私」把原先两条手工 `grep` 换成自动拦截的启用命令、三种自查模式与退出码语义。
+- 背景：v1.0.0–v1.0.3 的「零敏感命中」全靠每次临时写的审计命令，仓库里没有任何可复用保障；协作者 clone 后手动加一份运行配置就可能泄密。另外版本只存在于 CHANGELOG 文本中，无法 `git checkout v1.0.3`。
+- 影响范围：**纯仓库侧工具与文档，本机零改动**；不触碰运行配置、调度、签名 bundle、内核与出口。
+- 验证：`audit-secrets.py --self-test` 2 文件 0 命中；全仓 22 文件 0 命中；故障注入造出「订阅地址 token / 运行配置 yaml / 本机路径 + 私有 IP」三份样本，退出码 1 且逐条报出行号；`git config core.hooksPath .githooks` 后往暂存区塞一份带订阅地址的文件，`sh .githooks/pre-commit` 退出码 1、HEAD 保持 `4afd5eb` 未产生提交；两个新文件均未被 `.gitignore` 忽略。
+- 回滚：`git revert <v1.0.4 发布提交>`；本机无需回滚（无本机改动）。

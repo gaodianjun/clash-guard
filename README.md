@@ -19,6 +19,8 @@
 | `clash-guard-registrar.swift` | 用 SMAppService 注册/注销后台项；必须装进签名过的 app bundle 才生效 |
 | `build-registrar-app.sh` | 编译 registrar、组装并签名宿主 App、生成启动器、注册后台项 |
 | `verify-enhancement-script.py` | 运行时自检：用 node vm 真跑一次 `main()`，抓 `node --check` 查不出的运行时错误 |
+| `audit-secrets.py` | 零敏感审计：检查订阅地址/token、UUID、凭证、本机路径、私有 IP、运行时数据文件名 |
+| `.githooks/pre-commit` | 提交前自动调用审计脚本，命中即阻断提交 |
 | `CHANGELOG.md` | 升级维护记录、维护规范与事故复盘 |
 | `templates/com.clashguard.agent.plist.example` | LaunchAgent 模板（`StartInterval` 默认 7200 秒） |
 | `templates/profile-enhancement.template.js` | Clash Verge 的 Script profile 模板（逻辑保留，注入数据留空） |
@@ -115,12 +117,21 @@ launchctl print "gui/$(id -u)/com.clashguard.agent" | grep 'run interval'
 
 `.gitignore` 已经按白名单思路排除了上述类别；`profile-enhancement.template.js` 里四个 `AUTO` 区块的数据被清空，只保留逻辑。源码里出现的 IP 仅为公共 DNS（`223.5.5.5` / `119.29.29.29`）和本地回环 `127.0.0.1`。
 
-推送前建议再跑一次自查：
+**推荐启用提交前自动拦截**，在仓库根目录执行一次即可（该设置存在本地 `.git/config`，不随 clone 分发，所以每位协作者都要各自执行一次）：
 
 ```bash
-git ls-files | grep -E '\.(yaml|yml|log|mmdb|dat|enc)$|node-pool|country-groups|pruned-nodes' && echo "发现运行时数据，请移除"
-grep -rInE 'token=|sub\?|pages\.dev' . --exclude-dir=.git || echo "clean"
+git config core.hooksPath .githooks
 ```
+
+之后每次 `git commit` 都会自动审计**暂存区**；发现敏感内容或运行时数据就直接拒绝提交，不会等到推送才发现。手动全量自查：
+
+```bash
+python3 audit-secrets.py              # 扫描仓库全部文件
+python3 audit-secrets.py --staged     # 只扫暂存区（hook 用的就是这条）
+python3 audit-secrets.py --self-test  # 检查审计规则自身是否干净
+```
+
+规则只检测通用特征（订阅 URL / token、UUID、凭证赋值、本机绝对路径、非公共 IP、运行时数据文件名与扩展名），**不硬编码任何真实订阅域名、UID 或用户名**，因此换订阅、换机器后依然适用，脚本自身也不会携带秘密。退出码 0 = clean，1 = 阻断。
 
 ## 工作流程
 

@@ -1,0 +1,9 @@
+#!/bin/sh
+# 提交前自动零敏感审计。
+# 启用（在仓库根目录执行一次）：
+#   git config core.hooksPath .githooks
+# 临时跳过（不推荐）：
+#   git commit --no-verify
+set -e
+ROOT=$(git rev-parse --show-toplevel)
+exec /usr/bin/python3 "$ROOT/audit-secrets.py" --staged --root "$ROOT"

@@ -1,0 +1,27 @@
+# 运行时数据一律不入库
+*.yaml
+*.yml
+*.log
+*.mmdb
+*.dat
+*.enc
+*.lock
+*.pyc
+__pycache__/
+.DS_Store
+backup*/
+*.backup
+*-state.json
+state/
+
+# 所有 JSON 都是本机运行时数据或本机配置，只放行示例模板
+*.json
+!config.example.json
+
+# JS 只允许提交模板
+*.js
+!templates/profile-enhancement.template.js
+
+# 由 configure.sh 生成的本机副本
+clash-guard-required-config.json
+profiles/

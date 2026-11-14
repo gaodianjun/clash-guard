@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.clashguard.agent</string>
+	<key>LowPriorityIO</key>
+	<true/>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>__HOME__/.local/share/background-launchers/Clash守护定时</string>
+		<string>--once</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StandardErrorPath</key>
+	<string>__HOME__/.local/share/clash-guard-state/guard.err.log</string>
+	<key>StandardOutPath</key>
+	<string>__HOME__/.local/share/clash-guard-state/guard.out.log</string>
+	<key>StartCalendarInterval</key>
+	<dict>
+		<key>Hour</key>
+		<integer>12</integer>
+		<key>Minute</key>
+		<integer>30</integer>
+	</dict>
+	<key>StartInterval</key>
+	<integer>1800</integer>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>WatchPaths</key>
+	<array>
+		<string>__HOME__/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/profiles/YOUR_PROFILE_UID.yaml</string>
+	</array>
+</dict>
+</plist>

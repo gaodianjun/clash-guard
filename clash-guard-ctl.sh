@@ -1,0 +1,67 @@
+#!/bin/bash
+# Clash 守护定时 · 查看 / 启停 / 排障
+# 中文用法: Clash守护 状态 | 日志 | 启动 | 单次 | 维护 | 清理 | 演练 | 启用 | 停用
+# 兼容用法: clash-guard status | log | start | once | maintain | prune | dryrun | enable | disable
+set -u
+LABEL="com.clashguard.agent"
+APP="$HOME/Applications/Clash守护定时.app"
+REG="$APP/Contents/MacOS/registrar"
+G="$HOME/.local/share/clash-guard-state"
+W="${HOME}/.local/share/clash-guard"
+DOMAIN="gui/$(id -u)/$LABEL"
+
+case "${1:-status}" in
+  status|状态)
+    echo "===== 系统级后台项 (launchd) ====="
+    launchctl print "$DOMAIN" 2>&1 | grep -E '^[[:space:]]*(state|program|pid|last exit|path|active count|run interval)[[:space:]]*=' | head -12
+    echo
+    echo "===== SMAppService 注册状态 ====="
+    if [ -x "$REG" ]; then "$REG" status; else echo "registrar 不存在"; fi
+    echo
+    echo "===== 守护状态 ====="
+    echo "无常驻进程；订阅文件事件 / 每7天完整重测(12:30后) / 10 分钟兜底唤起，跑完即退"
+    /usr/bin/python3 "$W/clash-guard-worker.py" --status 2>&1
+    echo
+    echo "===== 最近 8 条日志 ====="
+    tail -n 8 "$G/guard.log" 2>/dev/null || echo "(暂无日志)"
+    ;;
+  log|日志)
+    tail -n "${2:-50}" "$G/guard.log" 2>/dev/null || echo "(暂无日志)"
+    ;;
+  start|启动)
+    echo "立即唤起一次守护进程："
+    # 不用 -k：若正在跑维护事务（最长 90 分钟），强杀会中断事务
+    launchctl kickstart "$DOMAIN" 2>&1
+    ;;
+  once|单次)
+    /usr/bin/python3 "$W/clash-guard-worker.py" --once
+    ;;
+  maintain|维护)
+    # 无常驻进程：写指令后用 launchd 显式唤起一次，等价于"事件触发"
+    if ! /usr/bin/python3 "$W/clash-guard-worker.py" --status | grep -q '"clash_alive": true'; then
+      echo "Clash 内核未运行，拒绝执行"
+      exit 1
+    fi
+    mkdir -p "$G"
+    touch "$G/force-maintain"
+    launchctl kickstart "$DOMAIN" 2>&1
+    echo "已请求立即维护（含一次秒级热重载），守护已被唤起"
+    echo "用 '$0 日志 80' 查看进度"
+    ;;
+  prune|清理)
+    /usr/bin/python3 "$W/prune-dead-nodes.py" --force
+    ;;
+  dryrun|演练)
+    /usr/bin/python3 "$W/prune-dead-nodes.py" --force --dry-run
+    ;;
+  enable|启用)
+    "$REG" register
+    ;;
+  disable|停用)
+    "$REG" unregister
+    ;;
+  *)
+    echo "用法: ${0##*/} 状态|日志 [行数]|启动|单次|维护|清理|演练|启用|停用"
+    echo "兼容: status|log|start|once|maintain|prune|dryrun|enable|disable"
+    ;;
+esac

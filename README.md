@@ -16,7 +16,9 @@
 | `prune-dead-nodes.py` | 连续多轮 error 的节点软删除，含断网保护、组下限保护、事务式热重载 |
 | `probe-all-nodes.py` / `probe-nodes-rolling.py` | 全量 / 滚动探测节点出口 |
 | `clash-guard-ctl.sh` | 命令行入口：状态、日志、单次、维护、清理、演练、启停 |
-| `clash-guard-registrar.swift` | 用 SMAppService 注册/注销后台项 |
+| `clash-guard-registrar.swift` | 用 SMAppService 注册/注销后台项；必须装进签名过的 app bundle 才生效 |
+| `build-registrar-app.sh` | 编译 registrar、组装并签名宿主 App、生成启动器、注册后台项 |
+| `templates/com.clashguard.agent.plist.example` | LaunchAgent 模板（`StartInterval` 默认 1800 秒） |
 | `templates/profile-enhancement.template.js` | Clash Verge 的 Script profile 模板（逻辑保留，注入数据留空） |
 
 ## 快速开始
@@ -42,8 +44,51 @@ cp templates/profile-enhancement.template.js \
 ```
 
 1. 在 Clash Verge 的 Profiles 页，给订阅绑定这个 `profile-enhancement.js` 作为 Script 扩展。
-2. 按 `templates/com.clashguard.agent.plist.example` 安装 LaunchAgent，或用 `clash-guard-registrar.swift` 注册后台项。
+2. 运行 `./build-registrar-app.sh` 构建并注册后台项（见下节；普通 `launchctl bootstrap` 在部分 macOS 上会返回 `Bootstrap failed: 5`，所以走 SMAppService）。
 3. 用 `./clash-guard-ctl.sh 状态` 确认内核在线，再跑 `./clash-guard-ctl.sh 维护` 触发一次完整事务。
+
+## 关于 `Clash守护定时.app`
+
+**这个 .app 有用，而且不能删 —— 但它不是守护进程本体。**
+
+- 它是 `LSUIElement` app（无 Dock 图标、无窗口），不常驻，只在执行 `register` / `unregister` / `status` 时被调起。
+- bundle 里只有 4 个文件：`MacOS/registrar`（Swift 编译出的小程序）、`Library/LaunchAgents/com.clashguard.agent.plist`、`Info.plist`、签名文件。
+- 真正干活的是 plist 里 `ProgramArguments` 指向的 `~/.local/share/background-launchers/...`，它唤起 `clash-guard-worker.py`，跑完即退。
+- 但后台项的注册关系挂在 app bundle 上：`launchctl print gui/$(id -u)/com.clashguard.agent` 会显示 `managed_by = com.apple.xpc.ServiceManagement`。**删掉 .app，登录项就成了孤儿，下次登录 launchd 不再唤起 worker。**
+
+`~/Library/LaunchAgents/` 下不需要也不应该放同名 plist。macOS 13+ 的 `SMAppService.agent(plistName:)` 要求 plist 位于 bundle 的 `Contents/Library/LaunchAgents/`，且 bundle 必须通过签名校验。
+
+### 修改调度间隔
+
+`StartInterval` 写在 bundle 内，而 `Contents/_CodeSignature/CodeResources` 记录了它的 hash。**只改 plist 不重签名会导致签名失效、注册被拒。** 完整流程：
+
+```bash
+APP="$HOME/Applications/Clash守护定时.app"
+P="$APP/Contents/Library/LaunchAgents/com.clashguard.agent.plist"
+
+# 1. 改间隔（示例：30 分钟 -> 60 分钟）
+/usr/bin/python3 - "$P" <<'PY'
+import plistlib, sys
+from pathlib import Path
+p = Path(sys.argv[1]); d = plistlib.loads(p.read_bytes())
+d["StartInterval"] = 3600
+p.write_bytes(plistlib.dumps(d, fmt=plistlib.FMT_XML, sort_keys=False))
+PY
+
+# 2. 重新 ad-hoc 签名（保持 Identifier 不变）
+codesign -f -s - --identifier com.clashguard.agent "$APP"
+codesign -vv "$APP"
+
+# 3. 让 launchd 重新读取：注销再注册
+"$APP/Contents/MacOS/registrar" unregister
+"$APP/Contents/MacOS/registrar" register
+
+# 4. 核对
+launchctl print "gui/$(id -u)/com.clashguard.agent" | grep 'run interval'
+"$APP/Contents/MacOS/registrar" status    # 期望 enabled(1)
+```
+
+`RunAtLoad` 会让重新注册时立刻跑一轮，属正常；`WatchPaths` 事件触发和每日判断点不受影响。
 
 ## 配置
 
@@ -83,7 +128,7 @@ grep -rInE 'token=|sub\?|pages\.dev' . --exclude-dir=.git || echo "clean"
   → 事务：备份 → 隔离实例滚动探测 → 生成候选 → verge-mihomo -t 校验
   → 写回运行配置 → PUT /configs 热重载 → 出口采样
   → 成功则保留，失败则回滚备份
-  → prune 每 10 分钟软删除持续 error 的节点
+  → prune 每 30 分钟软删除持续 error 的节点
 ```
 
 关键设计约束：断网时完全不动作；连续多轮 error 才删节点；删除前做组下限与当前选中节点保护；`store-selected` 负责在配置重建后回填用户手动选择。
@@ -95,6 +140,7 @@ grep -rInE 'token=|sub\?|pages\.dev' . --exclude-dir=.git || echo "clean"
 - 事件驱动（`WatchPaths` 订阅文件变化）和 `./clash-guard-ctl.sh 维护` 的显式唤起不受此间隔影响，订阅更新仍然即时触发。
 - `StartCalendarInterval` 的每日 12:30 只是「是否该做周期性完整重测」的判断点，不是每天必然重测。
 - `prune-dead-nodes.py` 的 `CONSECUTIVE = 3`（连续 3 轮 error 才删）是按这个间隔计算的：30 分钟一轮约等于 90 分钟收敛。调大间隔时一并考虑这个比例。
+- 调整间隔的完整步骤见「修改调度间隔」，改动 bundle 内 plist 后必须重新签名并重新注册。
 
 ## License
 

@@ -19,7 +19,7 @@ case "${1:-status}" in
     if [ -x "$REG" ]; then "$REG" status; else echo "registrar 不存在"; fi
     echo
     echo "===== 守护状态 ====="
-    echo "无常驻进程；订阅文件事件 / 每7天完整重测(12:30后) / 10 分钟兜底唤起，跑完即退"
+    echo "无常驻进程；订阅文件事件 / 每7天完整重测(12:30后) / 30 分钟兜底唤起，跑完即退"
     /usr/bin/python3 "$W/clash-guard-worker.py" --status 2>&1
     echo
     echo "===== 最近 8 条日志 ====="

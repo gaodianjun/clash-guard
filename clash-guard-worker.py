@@ -11,7 +11,7 @@
      （客户端自动更新保持关闭：它会先重载原始订阅、冲掉自建组，造成非美国出口空窗）
   2. 每 7 天一次的周期性完整重测：12:30 之后首次 Clash 在线时直连下载订阅 + 安全维护；
      节点可用性平时由 mihomo 内建 url-test/fallback 健康检查实时兜底，无需额外进程。
-  3. 事务失败：保留触发条件并冷却 30 分钟，由 10 分钟兜底自动重试。
+  3. 事务失败：保留触发条件并冷却 30 分钟，由 30 分钟兜底自动重试。
 
 所有实际改动都走 safe-clash-country-update.py 的事务（备份 -> 隔离实例滚动探测
 -> 校验 -> 提交/回滚），并且不会覆盖用户手动选中的节点或策略组。
@@ -61,12 +61,12 @@ LABEL = "com.clashguard.agent"
 TICK = 30                # 仅 --loop 调试模式使用；生产为一次性唤起，无常驻
 # 事件收敛：短时间连点「更新订阅」/反复重启时，不排队、不逐个处理中间版本，
 # 只等最后一份订阅连续 QUIET_WINDOW 秒不再变化后跑一次事务。每轮 check 都会
-# 重新比对订阅指纹，所以即使 WatchPaths 事件被 launchd 节流合并，10 分钟兜底
+# 重新比对订阅指纹，所以即使 WatchPaths 事件被 launchd 节流合并，30 分钟兜底
 # 也一定发现待办，不存在「事件丢了没人管」的情况。
 QUIET_WINDOW = 20
 QUIET_TICK = 5
 QUIET_MAX_WAIT = 180     # 连续乱点最多等 3 分钟，超时保留触发交给下一轮
-DEFER_RETRY_MAX = 2      # 延后后在锁内自动补跑次数，避免干等 10 分钟兜底
+DEFER_RETRY_MAX = 2      # 延后后在锁内自动补跑次数，避免干等 30 分钟兜底
 DEFER_RETRY_DELAY = 20
 DAILY_MINUTE = 12 * 60 + 30        # 日历唤起时刻：每天只做一次轻量判断，不必然跑事务
 RETRY_GAP = 30 * 60               # 事务失败后至少 30 分钟再试
@@ -157,7 +157,7 @@ def set_status(**fields):
     data["checked_at"] = now_iso()
     # 始终以当前登记为准：后台项改名后不能让状态文件停留在首次安装时的旧值。
     data["agent_label"] = LABEL
-    data["note"] = "事件驱动(订阅变化) + 每7天完整重测(12:30后) + 10分钟兜底；一次性唤起，无常驻进程"
+    data["note"] = "事件驱动(订阅变化) + 每7天完整重测(12:30后) + 30分钟兜底；一次性唤起，无常驻进程"
     write_json(STATUS, data)
 
 
@@ -213,7 +213,7 @@ def wait_for_quiet_subscription(current):
         if time.time() - last_change >= QUIET_WINDOW:
             return last_hash
         if time.time() - started >= QUIET_MAX_WAIT:
-            # 内核已在线但用户仍在连续点击：不空等 10 分钟兜底，直接以最后
+            # 内核已在线但用户仍在连续点击：不空等 30 分钟兜底，直接以最后
             # 一份订阅尝试维护。事务内的看门狗会在订阅再变时立即终止本轮，
             # 触发条件依旧保留，所以不会把中间版本当成最终结论。
             if not clash_alive():
@@ -293,7 +293,7 @@ def prune_dead_nodes():
     """常规空检查后自动清理持续 error 的节点。
 
     脚本自带：本机断网保护、连续 3 轮观测、组下限/当前选中节点保护、
-    事务式备份-校验-热重载-回滚。正常状态不写任何日志，避免 10 分钟刷屏。
+    事务式备份-校验-热重载-回滚。正常状态不写任何日志，避免 30 分钟刷屏。
     """
     prune = W / "prune-dead-nodes.py"
     if not prune.exists():
@@ -393,7 +393,7 @@ def check(alive=None):
     if alive is None:
         alive = clash_alive()
     set_status(clash_alive=alive, guard_active=alive,
-               mode="事件驱动 + 10 分钟兜底（一次性唤起，无常驻进程）")
+               mode="事件驱动 + 30 分钟兜底（一次性唤起，无常驻进程）")
     if not alive:
         if previous is not False:
             log("Clash 内核未运行 -> 守护定时不工作（不修改任何配置）")
@@ -487,7 +487,7 @@ def check(alive=None):
             worker.pop("last_failed_hash", None)
         elif code == 75:
             # 内核临时离线/客户端正在重建：不消费触发，也不进入 30 分钟长冷却，
-            # 下一次 10 分钟兜底即可补跑。
+            # 下一次 30 分钟兜底即可补跑。
             main["hash"] = previous_hash
             worker.pop("last_failed_at", None)
             worker.pop("last_failed_hash", None)
@@ -591,7 +591,7 @@ def run_once():
     """生产模式：被 launchd 唤起一次，干完立刻退出，不留常驻进程。
 
     触发源：WatchPaths 订阅文件事件 / StartCalendarInterval 每日 12:30（判断点，非必然执行）/
-    StartInterval 10 分钟兜底 / clash-guard maintain 显式 kickstart / 登录。
+    StartInterval 30 分钟兜底 / clash-guard maintain 显式 kickstart / 登录。
     Clash 不在线时 check() 立即返回，等于「Clash 退出，定时也退出」。
     """
     # 每次唤起都先压一次日志预算：即使本轮不写日志（例如 launchd 自己

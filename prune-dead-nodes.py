@@ -13,7 +13,7 @@
   5. 下限保护：任何组不能删空；美国组至少保留 MIN_US 个；error 比例过高
      （疑似上游整体故障）直接跳过本轮。
 
-触发：clash-guard-worker.py 每次唤起（10 分钟兜底 / 订阅事件 / 维护后）。
+触发：clash-guard-worker.py 每次唤起（30 分钟兜底 / 订阅事件 / 维护后）。
 """
 import argparse
 import datetime
@@ -426,7 +426,7 @@ def run_cleanup(args):
         return 0
     if not err:
         # 常态路径：没有 error 就直接结束，不发任何外网探测、不解析 YAML、不写日志。
-        # 10 分钟兜底唤起因此只剩 2 次本地 unix socket 请求，资源开销可忽略。
+        # 30 分钟兜底唤起因此只剩 2 次本地 unix socket 请求，资源开销可忽略。
         say("无 error 节点，无需清理")
         if not args.dry_run:
             write_json(WATCH, {})

@@ -18,6 +18,8 @@
 | `clash-guard-ctl.sh` | 命令行入口：状态、日志、单次、维护、清理、演练、启停 |
 | `clash-guard-registrar.swift` | 用 SMAppService 注册/注销后台项；必须装进签名过的 app bundle 才生效 |
 | `build-registrar-app.sh` | 编译 registrar、组装并签名宿主 App、生成启动器、注册后台项 |
+| `verify-enhancement-script.py` | 运行时自检：用 node vm 真跑一次 `main()`，抓 `node --check` 查不出的运行时错误 |
+| `CHANGELOG.md` | 升级维护记录、维护规范与事故复盘 |
 | `templates/com.clashguard.agent.plist.example` | LaunchAgent 模板（`StartInterval` 默认 7200 秒） |
 | `templates/profile-enhancement.template.js` | Clash Verge 的 Script profile 模板（逻辑保留，注入数据留空） |
 
@@ -45,7 +47,7 @@ cp templates/profile-enhancement.template.js \
 
 1. 在 Clash Verge 的 Profiles 页，给订阅绑定这个 `profile-enhancement.js` 作为 Script 扩展。
 2. 运行 `./build-registrar-app.sh` 构建并注册后台项（见下节；普通 `launchctl bootstrap` 在部分 macOS 上会返回 `Bootstrap failed: 5`，所以走 SMAppService）。
-3. 用 `./clash-guard-ctl.sh 状态` 确认内核在线，再跑 `./clash-guard-ctl.sh 维护` 触发一次完整事务。
+3. 用 `./clash-guard-ctl.sh 自检` 确认增强脚本可用，`./clash-guard-ctl.sh 状态` 确认内核在线，再跑 `./clash-guard-ctl.sh 维护` 触发一次完整事务。
 
 ## 关于 `Clash守护定时.app`
 
@@ -147,6 +149,22 @@ grep -rInE 'token=|sub\?|pages\.dev' . --exclude-dir=.git || echo "clean"
 - `prune-dead-nodes.py` 的 `CONSECUTIVE = 3`（连续 3 轮 error 才删）按 2 小时一轮约 6 小时收敛。死节点留在配置里不影响出口（内核自动避开），所以慢是安全的。
 - `MAX_ERROR_RATIO = 0.40`：error 占比超过 40% 时整轮跳过，判为上游整体抖动或本机网络波动，避免批量误删。这个值来自实测日志 —— 曾出现 57% error 仍删 17 个节点、把自建策略组一起砍掉的情况。
 - 调整间隔的完整步骤见「修改调度间隔」，改动 bundle 内 plist 后必须重新签名并重新注册。
+
+## 自检与排障
+
+`./clash-guard-ctl.sh 自检`（或 `verify`）只读订阅与增强脚本，用 node vm 真实执行一次 `main()`，断言：
+
+- 5 个注入变量（`MAX_TOTAL_PROXIES` / `COUNTRY_GROUPS` / `NODE_LABELS` / `DEFAULT_GROUP` / `SMART_GROUP`）全部已定义；
+- `main()` 不抛异常、返回值可序列化、产出节点数大于 0；
+- 产出的 `proxy-groups` 含「🚦 智能出口」。
+
+为什么需要它：`node --check` 只验证语法，变量未定义这类 `ReferenceError` 语法完全合法，只有真跑才暴露 —— 2026-11-13 的「智能出口消失」就是这么溜过去的。改动注入逻辑、重建 profile、或发现策略组数量异常时都应跑一次；**退出码非 0 时不要继续维护事务**。可用 `--js <path>` 测一份待测副本，不碰生产配置。
+
+工具内部还有三道自动门禁（详见 `CHANGELOG.md` v1.0.3）：写 JS 前的 5 变量断言、生命周期提交前的同类断言、候选配置必须含智能出口组的断言。最后一道专门防止「客户端已回退原生配置，守护却拿它当基准重建并热重载」把故障固化。
+
+## 维护记录
+
+每次升级、参数调整与事故复盘都记在 [CHANGELOG.md](CHANGELOG.md)，含 commit、验证结果与回滚位置。维护前请先读其中的「维护规范」。
 
 ## License
 

@@ -207,6 +207,19 @@ def validate_js_text(text):
                    "/* BEGIN AUTO COUNTRY GROUPS */", "/* END AUTO COUNTRY GROUPS */"):
         if text.count(marker) != 1:
             raise RuntimeError("JS 标记数量异常: " + marker)
+    # node --check 只验证语法。缺 NODE_LABELS 这类变量声明时语法依然合法，
+    # 但 main() 运行时抛 ReferenceError，客户端会回退订阅原生配置、自建组全消失。
+    # 因此必须在文本层把 5 个注入变量一并锁死（2026-11-13 事故）。
+    country = re.search(r"/\* BEGIN AUTO COUNTRY GROUPS \*/(.*?)"
+                        r"/\* END AUTO COUNTRY GROUPS \*/", text, re.S)
+    if not country:
+        raise RuntimeError("JS 找不到 AUTO COUNTRY GROUPS 区块")
+    required = ("MAX_TOTAL_PROXIES", "COUNTRY_GROUPS", "NODE_LABELS",
+                "DEFAULT_GROUP", "SMART_GROUP")
+    missing = [v for v in required
+               if not re.search(r"\bvar\s+" + v + r"\s*=", country.group(1))]
+    if missing:
+        raise RuntimeError("JS AUTO COUNTRY GROUPS 缺少变量声明: " + ", ".join(missing))
     candidates = [os.environ.get("NODE"), str(Path.home() / ".local/bin/node"),
                   "/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"]
     for pattern in (".nvm/versions/node/*/bin/node",

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Clash 守护定时 · 查看 / 启停 / 排障
-# 中文用法: Clash守护 状态 | 日志 | 启动 | 单次 | 维护 | 清理 | 演练 | 启用 | 停用
-# 兼容用法: clash-guard status | log | start | once | maintain | prune | dryrun | enable | disable
+# 中文用法: Clash守护 状态 | 日志 | 启动 | 单次 | 维护 | 清理 | 演练 | 自检 | 启用 | 停用
+# 兼容用法: clash-guard status | log | start | once | maintain | prune | dryrun | verify | enable | disable
 set -u
 LABEL="com.clashguard.agent"
 APP="$HOME/Applications/Clash守护定时.app"
@@ -54,6 +54,9 @@ case "${1:-status}" in
   dryrun|演练)
     /usr/bin/python3 "$W/prune-dead-nodes.py" --force --dry-run
     ;;
+  verify|自检)
+    /usr/bin/python3 "$W/verify-enhancement-script.py"
+    ;;
   enable|启用)
     "$REG" register
     ;;
@@ -61,7 +64,7 @@ case "${1:-status}" in
     "$REG" unregister
     ;;
   *)
-    echo "用法: ${0##*/} 状态|日志 [行数]|启动|单次|维护|清理|演练|启用|停用"
-    echo "兼容: status|log|start|once|maintain|prune|dryrun|enable|disable"
+    echo "用法: ${0##*/} 状态|日志 [行数]|启动|单次|维护|清理|演练|自检|启用|停用"
+    echo "兼容: status|log|start|once|maintain|prune|dryrun|verify|enable|disable"
     ;;
 esac

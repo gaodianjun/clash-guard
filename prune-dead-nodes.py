@@ -228,7 +228,8 @@ c["proxies"] = (c["proxies"] || []).reject { |p| dead.include?(p["name"]) }
 end
 File.write(ARGV[2], c.to_yaml)
 puts JSON.generate({"before" => before, "after" => (c["proxies"] || []).size,
-                    "groups" => (c["proxy-groups"] || []).size})
+                    "groups" => (c["proxy-groups"] || []).size,
+                    "group_names" => (c["proxy-groups"] || []).map { |g| g["name"] }})
 '''
     names = Path("/tmp/clash-prune-dead.json")
     names.write_text(json.dumps(sorted(dead), ensure_ascii=False), encoding="utf-8")
@@ -274,6 +275,29 @@ def inject_pruned_snapshot(text, pruned_defs):
     if count != 1:
         raise RuntimeError("JS 中找不到 AUTO PRUNED PROXIES 区块")
     return updated
+
+
+COUNTRY_REQUIRED_VARS = ("MAX_TOTAL_PROXIES", "COUNTRY_GROUPS", "NODE_LABELS",
+                         "DEFAULT_GROUP", "SMART_GROUP")
+
+
+def assert_country_block(text):
+    """写 JS 前 fail-closed：AUTO COUNTRY GROUPS 区块必须含全部 5 个变量声明。
+
+    node --check 只能查语法；缺 NODE_LABELS 时语法合法，但 main() 会在运行时
+    抛 ReferenceError，客户端随之回退订阅原生配置、自建组全部消失。必须在文本层
+    拦住，且任何写入该区块的路径都要过这道检查。
+    """
+    match = re.search(re.escape(COUNTRY_BEGIN) + r"(.*?)" + re.escape(COUNTRY_END),
+                      text, re.S)
+    if not match:
+        raise RuntimeError("JS 找不到 AUTO COUNTRY GROUPS 区块")
+    block = match.group(1)
+    missing = [v for v in COUNTRY_REQUIRED_VARS
+               if not re.search(r"\bvar\s+" + v + r"\s*=", block)]
+    if missing:
+        raise RuntimeError("JS AUTO COUNTRY GROUPS 缺少变量声明: %s" %
+                           ", ".join(missing))
 
 
 def sync_restart_snapshot(dead_names, dead_fps, pruned_defs=None):
@@ -334,6 +358,7 @@ def sync_restart_snapshot(dead_names, dead_fps, pruned_defs=None):
     if pruned_defs is not None:
         new_text = inject_pruned_snapshot(new_text, pruned_defs)
 
+    assert_country_block(new_text)
     JS.write_text(new_text, encoding="utf-8")
     write_json(COUNTRIES, countries)
     return len(items)
@@ -508,6 +533,12 @@ def run_cleanup(args):
             (stat["before"], stat["after"], stat["groups"]))
         if stat["after"] < 1:
             raise RuntimeError("候选配置节点为空，拒绝提交")
+        # 关键门禁：运行配置若已被客户端回退成订阅原生组，绝不能拿它当基准
+        # 重建并热重载，否则回退状态会被固化（2026-11-13 事故链的后半段）。
+        smart = read_json(COUNTRIES, {}).get("smart_group") or "🚦 智能出口"
+        if smart not in (stat.get("group_names") or []):
+            raise RuntimeError(
+                "候选配置缺少「%s」组，疑似增强脚本失效后客户端已回退原生配置，拒绝提交" % smart)
         test = subprocess.run([MIHOMO, "-t", "-f", str(candidate), "-d", str(D)],
                               capture_output=True, text=True, timeout=90)
         if "successful" not in ((test.stdout or "") + (test.stderr or "")).lower():

@@ -13,7 +13,7 @@
   5. 下限保护：任何组不能删空；美国组至少保留 MIN_US 个；error 比例过高
      （疑似上游整体故障）直接跳过本轮。
 
-触发：clash-guard-worker.py 每次唤起（30 分钟兜底 / 订阅事件 / 维护后）。
+触发：clash-guard-worker.py 每次唤起（2 小时兜底 / 订阅事件 / 维护后）。
 """
 import argparse
 import datetime
@@ -48,8 +48,8 @@ PRUNED_BEGIN = "/* BEGIN AUTO PRUNED PROXIES */"
 PRUNED_END = "/* END AUTO PRUNED PROXIES */"
 MIHOMO = "/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo"
 
-CONSECUTIVE = 3           # 连续 3 轮（约 30 分钟）才删
-MAX_ERROR_RATIO = 0.70   # error 占比过高 -> 疑似上游故障，跳过
+CONSECUTIVE = 3           # 连续 3 轮（2 小时一轮，约 6 小时）才删
+MAX_ERROR_RATIO = 0.40   # error 占比 >40% -> 疑似上游整体抖动，整轮跳过
 MIN_US = 3               # 美国组至少保留 3 个成员
 US_GROUP = "🇺🇸 美国优选"
 BUILTIN = {"DIRECT", "REJECT", "PASS", "COMPATIBLE", "REJECT-DROP", "GLOBAL", "REJECT-DROP"}
@@ -426,7 +426,7 @@ def run_cleanup(args):
         return 0
     if not err:
         # 常态路径：没有 error 就直接结束，不发任何外网探测、不解析 YAML、不写日志。
-        # 30 分钟兜底唤起因此只剩 2 次本地 unix socket 请求，资源开销可忽略。
+        # 2 小时兜底唤起因此只剩 2 次本地 unix socket 请求，资源开销可忽略。
         say("无 error 节点，无需清理")
         if not args.dry_run:
             write_json(WATCH, {})

@@ -27,7 +27,7 @@
 		<integer>30</integer>
 	</dict>
 	<key>StartInterval</key>
-	<integer>1800</integer>
+	<integer>7200</integer>
 	<key>ThrottleInterval</key>
 	<integer>10</integer>
 	<key>WatchPaths</key>

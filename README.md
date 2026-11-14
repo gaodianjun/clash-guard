@@ -18,7 +18,7 @@
 | `clash-guard-ctl.sh` | 命令行入口：状态、日志、单次、维护、清理、演练、启停 |
 | `clash-guard-registrar.swift` | 用 SMAppService 注册/注销后台项；必须装进签名过的 app bundle 才生效 |
 | `build-registrar-app.sh` | 编译 registrar、组装并签名宿主 App、生成启动器、注册后台项 |
-| `templates/com.clashguard.agent.plist.example` | LaunchAgent 模板（`StartInterval` 默认 1800 秒） |
+| `templates/com.clashguard.agent.plist.example` | LaunchAgent 模板（`StartInterval` 默认 7200 秒） |
 | `templates/profile-enhancement.template.js` | Clash Verge 的 Script profile 模板（逻辑保留，注入数据留空） |
 
 ## 快速开始
@@ -66,7 +66,7 @@ cp templates/profile-enhancement.template.js \
 APP="$HOME/Applications/Clash守护定时.app"
 P="$APP/Contents/Library/LaunchAgents/com.clashguard.agent.plist"
 
-# 1. 改间隔（示例：30 分钟 -> 60 分钟）
+# 1. 改间隔（示例：默认 2 小时 -> 1 小时）
 /usr/bin/python3 - "$P" <<'PY'
 import plistlib, sys
 from pathlib import Path
@@ -128,18 +128,24 @@ grep -rInE 'token=|sub\?|pages\.dev' . --exclude-dir=.git || echo "clean"
   → 事务：备份 → 隔离实例滚动探测 → 生成候选 → verge-mihomo -t 校验
   → 写回运行配置 → PUT /configs 热重载 → 出口采样
   → 成功则保留，失败则回滚备份
-  → prune 每 30 分钟软删除持续 error 的节点
+  → prune 每 2 小时最多检查一次，连续 3 轮才软删除持续 error 的节点
 ```
 
 关键设计约束：断网时完全不动作；连续多轮 error 才删节点；删除前做组下限与当前选中节点保护；`store-selected` 负责在配置重建后回填用户手动选择。
 
 ### 调度频率
 
-`templates/com.clashguard.agent.plist.example` 的 `StartInterval` 默认 **1800 秒（30 分钟）**。不建议设成 10 分钟：worker 虽然是一次性唤起、无常驻进程，但每一轮 `run_once()` 都会跑一次死节点健康检查，太密会平白增加探测流量和日志扰动。
+`templates/com.clashguard.agent.plist.example` 的 `StartInterval` 默认 **7200 秒（2 小时）**。这个值是按「节点稳定优先」定的，不是折中拍出来的：
 
-- 事件驱动（`WatchPaths` 订阅文件变化）和 `./clash-guard-ctl.sh 维护` 的显式唤起不受此间隔影响，订阅更新仍然即时触发。
-- `StartCalendarInterval` 的每日 12:30 只是「是否该做周期性完整重测」的判断点，不是每天必然重测。
-- `prune-dead-nodes.py` 的 `CONSECUTIVE = 3`（连续 3 轮 error 才删）是按这个间隔计算的：30 分钟一轮约等于 90 分钟收敛。调大间隔时一并考虑这个比例。
+- **出口可用性不靠守护频率**：`🚦 智能出口`（Fallback）、各地区 `url-test` 组、`🌐 全局兜底` 由 mihomo 内核自己按 `interval`（约 120–600 秒）测速并自动切换，坏节点会被立即绕开。守护跑多慢都不影响这一层。
+- **真正影响稳定的是热重载次数**：`prune-dead-nodes.py` 一旦判定要删节点，就会重写运行配置并 `PUT /configs` 热重载。频繁唤起等于频繁重写，是最主要的抖动来源。常态无 error 时它零外网探测、零 YAML 解析，但一旦有 error 就是一次完整事务。
+- 订阅更新由 `WatchPaths` 事件即时触发，与这个间隔无关；`./clash-guard-ctl.sh 维护` 也可显式立即触发。变慢的只有死节点清理和事务失败后的补跑。
+
+其他约束：
+
+- `StartCalendarInterval` 的每日 12:30 只是「是否该做周期性完整重测」的判断点（7 天一次），不是每天必然重测。
+- `prune-dead-nodes.py` 的 `CONSECUTIVE = 3`（连续 3 轮 error 才删）按 2 小时一轮约 6 小时收敛。死节点留在配置里不影响出口（内核自动避开），所以慢是安全的。
+- `MAX_ERROR_RATIO = 0.40`：error 占比超过 40% 时整轮跳过，判为上游整体抖动或本机网络波动，避免批量误删。这个值来自实测日志 —— 曾出现 57% error 仍删 17 个节点、把自建策略组一起砍掉的情况。
 - 调整间隔的完整步骤见「修改调度间隔」，改动 bundle 内 plist 后必须重新签名并重新注册。
 
 ## License

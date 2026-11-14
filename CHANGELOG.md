@@ -71,7 +71,7 @@
 
 ### v1.0.3 — [2026-11-14] 防回归门禁、运行时自检、维护记录
 
-- Commit：见本条目所在 commit（`git log -1`）
+- Commit：`20f4d58`（代码与本记录同批；紧随其后的文档提交仅用于回填本行 hash）
 - `Fixed`：补齐「回退状态被固化」的缺口 —— `prune-dead-nodes.py` 生成候选配置后、内核校验前，断言候选必须含 `smart_group`，否则拒绝提交并回滚。
 - `Added`：`assert_country_block()` 写 JS 前的 5 变量 fail-closed 断言；`node-identity.validate_js_text()` 同步加入该断言；新增 `verify-enhancement-script.py`（node vm 真实执行 `main()`）；`clash-guard-ctl.sh` 新增 `自检 / verify` 命令；新增本 CHANGELOG。
 - `Docs`：README 新增「自检与排障」一节；文件清单补充自检脚本。

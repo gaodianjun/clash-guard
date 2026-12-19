@@ -11,7 +11,7 @@
      （客户端自动更新保持关闭：它会先重载原始订阅、冲掉自建组，造成非美国出口空窗）
   2. 每 7 天一次的周期性完整重测：12:30 之后首次 Clash 在线时直连下载订阅 + 安全维护；
      节点可用性平时由 mihomo 内建 url-test/fallback 健康检查实时兜底，无需额外进程。
-  3. 事务失败：保留触发条件并冷却 30 分钟，由 2 小时兜底自动重试。
+  3. 事务失败：保留触发条件并冷却 30 分钟，在冷却结束后的下一次唤起重试。
 
 所有实际改动都走 safe-clash-country-update.py 的事务（备份 -> 隔离实例滚动探测
 -> 校验 -> 提交/回滚），并且不会覆盖用户手动选中的节点或策略组。
@@ -22,19 +22,19 @@ import fcntl
 import hashlib
 import json
 import os
-import re
 import signal
 import subprocess
 import sys
 import time
-import urllib.parse
 from pathlib import Path
+
+from clash_guard_profile import active_profile
 
 W = Path(__file__).resolve().parent
 HOME = Path.home()
 D = HOME / "Library/Application Support/io.github.clash-verge-rev.clash-verge-rev"
 CFG = D / "config.yaml"
-REMOTE = D / "profiles/YOUR_PROFILE_UID.yaml"
+REMOTE, _, _ = active_profile()
 RUNNER = W / "safe-clash-country-update.py"
 MAIN_STATE = W / ".subscription-trigger-state.json"
 
@@ -61,22 +61,19 @@ LABEL = "com.clashguard.agent"
 TICK = 30                # 仅 --loop 调试模式使用；生产为一次性唤起，无常驻
 # 事件收敛：短时间连点「更新订阅」/反复重启时，不排队、不逐个处理中间版本，
 # 只等最后一份订阅连续 QUIET_WINDOW 秒不再变化后跑一次事务。每轮 check 都会
-# 重新比对订阅指纹，所以即使 WatchPaths 事件被 launchd 节流合并，2 小时兜底
-# 也一定发现待办，不存在「事件丢了没人管」的情况。
+# 重新比对订阅指纹。WatchPaths 事件即使被合并，每日检查也会重新确认待办。
 QUIET_WINDOW = 20
 QUIET_TICK = 5
 QUIET_MAX_WAIT = 180     # 连续乱点最多等 3 分钟，超时保留触发交给下一轮
-DEFER_RETRY_MAX = 2      # 延后后在锁内自动补跑次数，避免干等 2 小时兜底
+DEFER_RETRY_MAX = 2      # 延后后在锁内自动补跑次数，避免等待下一次计划唤起
 DEFER_RETRY_DELAY = 20
 DAILY_MINUTE = 12 * 60 + 30        # 日历唤起时刻：每天只做一次轻量判断，不必然跑事务
 RETRY_GAP = 30 * 60               # 事务失败后至少 30 分钟再试
 FULL_RESCAN_GAP = 7 * 24 * 3600   # 完整重测间隔（周）：池中已筛实体稳定，内核自带健康检查
 # 服务端订阅数量可随时调整，事务超时必须按本轮候选规模自适应，不能写死。
-# 单节点三轮探测最坏 3×10s，按每节点 60s 预算留足余量；42~67 节点仍走 90 分钟基准。
+# 按候选规模留出每节点 60 秒，最少预留 90 分钟。
 TRANSACTION_TIMEOUT_BASE = 90 * 60
 TRANSACTION_TIMEOUT_PER_NODE = 60
-TRANSACTION_TIMEOUT_MAX = 4 * 3600
-POOL_CANDIDATE_SLOTS = 32        # 与 node-identity.py 的 POOL_LIMIT + QUARANTINE_LIMIT 对应
 
 
 def now_iso():
@@ -139,12 +136,8 @@ def enforce_log_budget():
         pass
 
 
-def log(message, quiet=False):
-    """只写主日志一份。
-
-    不再 print 到 stdout：launchd 会把 stdout 追加进 guard.out.log，
-    等于每条日志写两遍且那份无上限。quiet 保留仅为兼容既有调用。
-    """
+def log(message):
+    """只写主日志，避免 launchd 重复记录。"""
     enforce_log_budget()
     line = "[%s] %s\n" % (now_iso(), message)
     with LOG.open("a", encoding="utf-8") as handle:
@@ -157,7 +150,7 @@ def set_status(**fields):
     data["checked_at"] = now_iso()
     # 始终以当前登记为准：后台项改名后不能让状态文件停留在首次安装时的旧值。
     data["agent_label"] = LABEL
-    data["note"] = "事件驱动(订阅变化) + 每7天完整重测(12:30后) + 2小时兜底；一次性唤起，无常驻进程"
+    data["note"] = "订阅变化触发 + 每日 12:30 检查（距上次成功满 7 天才完整重测）；按需运行"
     write_json(STATUS, data)
 
 
@@ -213,7 +206,7 @@ def wait_for_quiet_subscription(current):
         if time.time() - last_change >= QUIET_WINDOW:
             return last_hash
         if time.time() - started >= QUIET_MAX_WAIT:
-            # 内核已在线但用户仍在连续点击：不空等 2 小时兜底，直接以最后
+            # 内核已在线但用户仍在连续点击：无需等待下一次计划唤起，直接以最后
             # 一份订阅尝试维护。事务内的看门狗会在订阅再变时立即终止本轮，
             # 触发条件依旧保留，所以不会把中间版本当成最终结论。
             if not clash_alive():
@@ -222,71 +215,6 @@ def wait_for_quiet_subscription(current):
             log("订阅在 %d 秒内持续变化，以最新一份尝试维护（触发仍保留）"
                 % QUIET_MAX_WAIT)
             return last_hash
-
-
-ENTRY_SELECTORS = ["🚀 节点选择", "🐟 漏网之鱼", "☁️ CloudFlareCDN"]
-SMART_ENTRY = "🚦 智能出口"
-GROUP_TYPES = {"Selector", "URLTest", "Fallback", "LoadBalance", "Relay"}
-
-
-def ensure_entry():
-    """修客户端重启把入口写回国家组的回退（21:43 实测）。
-
-    Clash Verge 启动/退出时会用自己内存里的 selected 覆盖 profiles.yaml，
-    光改文件没用。这里直接校正在运行内核里的选择，并同步写回文件。
-    只纠正「非美国的自建组」；用户手动钉死的具体节点、♻️ 自动选择、
-    🔯 故障转移，以及手动选的 🇺🇸 美国优选 一律尊重。
-    """
-    sock = socket_path()
-    if not sock:
-        return
-    try:
-        out = subprocess.check_output(
-            ["curl", "--silent", "--max-time", "5", "--unix-socket", sock,
-             "http://localhost/proxies"], text=True, timeout=8,
-            stderr=subprocess.DEVNULL)
-        data = json.loads(out).get("proxies", {})
-    except Exception:
-        return
-
-    cg = read_json(W / "country-groups.json")
-    default_group = cg.get("default_group", "🇺🇸 美国优选")
-    self_groups = {g.get("name") for g in cg.get("groups", [])}
-    bad = (self_groups - {default_group}) | {"🌐 全局兜底"}
-
-    fixed = []
-    fixed_selectors = []
-    for selector in ENTRY_SELECTORS:
-        cur = data.get(selector, {}).get("now")
-        if cur not in bad or data.get(cur, {}).get("type") not in GROUP_TYPES:
-            continue
-        quoted = urllib.parse.quote(selector, safe="")
-        body = json.dumps({"name": SMART_ENTRY}, ensure_ascii=False)
-        try:
-            res = subprocess.run(
-                ["curl", "-s", "-m", "8", "-o", "/dev/null", "-w", "%{http_code}",
-                 "--unix-socket", sock, "-X", "PUT",
-                 "-H", "Content-Type: application/json", "-d", body,
-                 "http://localhost/proxies/" + quoted],
-                capture_output=True, text=True, timeout=12)
-            if res.stdout.strip() in ("204", "200"):
-                fixed.append("%s: %s -> %s" % (selector, cur, SMART_ENTRY))
-                fixed_selectors.append(selector)
-        except Exception:
-            pass
-    if not fixed:
-        return
-
-    pf = D / "profiles.yaml"
-    try:
-        text = pf.read_text(encoding="utf-8")
-        for selector in fixed_selectors:
-            text = re.sub(r"(- name: " + re.escape(selector) + r"\n\s+now: )[^\n]+",
-                          lambda m: m.group(1) + SMART_ENTRY, text, count=1)
-        pf.write_text(text, encoding="utf-8")
-    except Exception as exc:
-        log("入口持久化写入失败(内核已纠正): %s" % exc)
-    log("入口守卫纠正客户端重启回退: " + " ; ".join(fixed))
 
 
 def prune_dead_nodes():
@@ -307,30 +235,15 @@ def prune_dead_nodes():
         if any(k in out for k in ("清理完成", "回滚", "失败", "断网", "超过阈值",
                                   "下限保护", "保护当前选中", "候选生成")):
             for line in out.splitlines()[-14:]:
-                log("  | " + line, quiet=True)
+                log("  | " + line)
     except Exception as exc:
         log("error 节点自动清理异常(配置未改动): %s" % exc)
 
 
-def capacity_cap():
-    """节点总数硬顶，读必需参数源；缺失/非法时与 node-identity.py 一致回退 50。"""
-    try:
-        cfg = json.loads((W / "clash-guard-required-config.json").read_text(
-            encoding="utf-8"))
-        value = (cfg.get("max_total_proxies")
-                 or cfg.get("max_candidate_proxies")
-                 or cfg.get("candidate_soft_cap"))
-        if isinstance(value, int) and not isinstance(value, bool) and 10 <= value <= 300:
-            return value
-    except (OSError, ValueError, TypeError):
-        pass
-    return 50
-
-
 def transaction_timeout():
-    """按实际探测规模估算维护预算：订阅数由服务端控制，实体总数受硬顶封顶。
+    """按本批订阅和历史池规模估算维护预算。
 
-    服务端把订阅调到 200 个也不会白等 4 小时 —— 真正探测的最多 max_total_proxies 个。
+    隔离探测覆盖订阅和历史池，正式运行配置仍受节点硬顶约束。
     """
     try:
         out = subprocess.check_output(
@@ -340,9 +253,8 @@ def transaction_timeout():
         sub_count = max(0, int(out.strip()))
     except Exception:
         sub_count = 42       # 读不到订阅时沿用旧假设，不擅自放大预算
-    estimate = min(sub_count + POOL_CANDIDATE_SLOTS, capacity_cap())
-    return min(TRANSACTION_TIMEOUT_MAX,
-               max(TRANSACTION_TIMEOUT_BASE, estimate * TRANSACTION_TIMEOUT_PER_NODE))
+    estimate = sub_count + len(read_json(W / "node-pool.json").get("nodes", []))
+    return max(TRANSACTION_TIMEOUT_BASE, estimate * TRANSACTION_TIMEOUT_PER_NODE)
 
 
 def run_transaction(source, already_updated=False):
@@ -370,7 +282,7 @@ def run_transaction(source, already_updated=False):
             return 1
         output = ((stdout or "") + (stderr or "")).strip()
         for line in output.splitlines()[-25:]:
-            log("  | " + line, quiet=True)
+            log("  | " + line)
         log("事务结束: 返回码 %d" % proc.returncode)
         return proc.returncode
     except Exception as exc:
@@ -393,17 +305,13 @@ def check(alive=None):
     if alive is None:
         alive = clash_alive()
     set_status(clash_alive=alive, guard_active=alive,
-               mode="事件驱动 + 2 小时兜底（一次性唤起，无常驻进程）")
+               mode="订阅变化触发 + 每日 12:30 检查（按需运行）")
     if not alive:
         if previous is not False:
             log("Clash 内核未运行 -> 守护定时不工作（不修改任何配置）")
         return 0, False
     if previous is not True:
         log("Clash 内核在线 -> 守护定时开始工作")
-
-    # 客户端一重启就可能用自己缓存的 selected 把入口写回国家组，先纠正再干别的。
-    # 只在检测到错误选择时才写，正常情况下零 IO、零日志。
-    ensure_entry()
 
     if not REMOTE.exists():
         log("远程订阅文件不存在，跳过")
@@ -429,10 +337,7 @@ def check(alive=None):
 
     # 1) 手动点「更新订阅」导致订阅文件变化
     if current and current != main.get("hash"):
-        # 失败冷却只对「导致失败的那一份订阅」生效。用户可能在冷却期内又点了
-        # 一次更新订阅，或退出重启后订阅被客户端重建——那是全新的待办，不能被
-        # 上一次失败晾 30 分钟（2026-11-12 实测：10:46 失败进入冷却，10:47 新
-        # 订阅到达却被静默跳过，国家组半小时没更新）。
+        # 冷却只针对失败的订阅指纹，新订阅可立即进入维护。
         failed_at = worker.get("last_failed_at") or 0
         cooling = (time.time() - failed_at < RETRY_GAP
                    and worker.get("last_failed_hash") == current)
@@ -487,24 +392,23 @@ def check(alive=None):
             worker.pop("last_failed_hash", None)
         elif code == 75:
             # 内核临时离线/客户端正在重建：不消费触发，也不进入 30 分钟长冷却，
-            # 下一次 2 小时兜底即可补跑。
+            # 下一次唤起时可补跑。
             main["hash"] = previous_hash
             worker.pop("last_failed_at", None)
             worker.pop("last_failed_hash", None)
             log("维护延后（内核未在线或配置刚重建），保留触发，下轮自动重试")
         else:
-            # 2026-11-10 事故修复：失败不能吞掉触发条件。
-            # 2026-11-12：冷却绑定订阅指纹，新订阅到达时立即放行。
+            # 保留待处理指纹，并记录失败订阅的冷却起点。
             main["hash"] = previous_hash
             worker["last_failed_at"] = time.time()
             worker["last_failed_hash"] = digest()
             worker.pop("last_cooldown_log_hash", None)
-            log("维护失败，30 分钟后自动重试（订阅指纹已保留）")
+            log("维护失败，冷却 30 分钟，下次唤起时重试（订阅指纹已保留）")
         write_json(MAIN_STATE, main)
         worker["last_action"] = "订阅更新维护"
         worker["last_result"] = ("成功" if code == 0 else
                                  "延后(保留触发)" if code == 75 else
-                                 "失败(已回滚，30 分钟后重试)")
+                                 "失败(已回滚，冷却后等待唤起)")
         worker["last_action_at"] = time.time()
         write_json(WORKER_STATE, worker)
         set_status(last_action=worker["last_action"], last_result=worker["last_result"],
@@ -512,10 +416,7 @@ def check(alive=None):
                    last_success_at=main.get("last_success_at"))
         return code, True
 
-    # 2) 低频完整重测（默认每周）+ 长期缺席补跑
-    # 依据 2026-11-10 实测：池中已验证实体三轮通过率 92%，新订阅未筛批次仅 40%；
-    # 节点可用性由 mihomo 内建 url-test/fallback 健康检查实时兜底（零额外进程），
-    # 所以「验证出口国家 + 重建国家组」这类重事务按周做即可，不必每天换一批节点。
+    # 每日检查时判断是否已到周期重测时间。
     now = time.time()
     local = time.localtime(now)
     minute = local.tm_hour * 60 + local.tm_min
@@ -536,7 +437,7 @@ def check(alive=None):
         worker["last_action"] = "周期性完整重测"
         worker["last_result"] = ("成功" if code == 0 else
                                  "延后(保留触发)" if code == 75 else
-                                 "失败(已回滚，30 分钟后重试)")
+                                 "失败(已回滚，冷却后等待唤起)")
         worker["last_action_at"] = time.time()
         write_json(WORKER_STATE, worker)
         set_status(last_action=worker["last_action"], last_result=worker["last_result"],
@@ -591,7 +492,7 @@ def run_once():
     """生产模式：被 launchd 唤起一次，干完立刻退出，不留常驻进程。
 
     触发源：WatchPaths 订阅文件事件 / StartCalendarInterval 每日 12:30（判断点，非必然执行）/
-    StartInterval 2 小时兜底 / clash-guard maintain 显式 kickstart / 登录。
+    clash-guard maintain 显式 kickstart / 登录。
     Clash 不在线时 check() 立即返回，等于「Clash 退出，定时也退出」。
     """
     # 每次唤起都先压一次日志预算：即使本轮不写日志（例如 launchd 自己

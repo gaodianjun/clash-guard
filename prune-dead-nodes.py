@@ -13,7 +13,7 @@
   5. 下限保护：任何组不能删空；美国组至少保留 MIN_US 个；error 比例过高
      （疑似上游整体故障）直接跳过本轮。
 
-触发：clash-guard-worker.py 每次唤起（2 小时兜底 / 订阅事件 / 维护后）。
+触发：clash-guard-worker.py 完成一次常规空检查后。
 """
 import argparse
 import datetime
@@ -29,6 +29,8 @@ import time
 import urllib.parse
 from pathlib import Path
 
+from clash_guard_profile import active_profile
+
 W = Path(__file__).resolve().parent
 HOME = Path.home()
 D = HOME / "Library/Application Support/io.github.clash-verge-rev.clash-verge-rev"
@@ -38,7 +40,7 @@ GUARD = HOME / ".local/share/clash-guard-state"
 WATCH = GUARD / "dead-node-watch.json"
 PRUNED = GUARD / "pruned-nodes.json"
 BACKUP_DIR = GUARD / "prune-backups"
-JS = D / "profiles/spuLGeytsVh4.js"
+_, JS, _ = active_profile()
 COUNTRIES = W / "country-groups.json"
 POOL_BEGIN = "/* BEGIN AUTO POOL PROXIES */"
 POOL_END = "/* END AUTO POOL PROXIES */"
@@ -48,7 +50,7 @@ PRUNED_BEGIN = "/* BEGIN AUTO PRUNED PROXIES */"
 PRUNED_END = "/* END AUTO PRUNED PROXIES */"
 MIHOMO = "/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo"
 
-CONSECUTIVE = 3           # 连续 3 轮（2 小时一轮，约 6 小时）才删
+CONSECUTIVE = 3           # 连续 3 轮有效观测后才删
 MAX_ERROR_RATIO = 0.40   # error 占比 >40% -> 疑似上游整体抖动，整轮跳过
 MIN_US = 3               # 美国组至少保留 3 个成员
 US_GROUP = "🇺🇸 美国优选"
@@ -323,12 +325,13 @@ def sync_restart_snapshot(dead_names, dead_fps, pruned_defs=None):
     groups = countries.get("groups")
     if not isinstance(groups, list):
         raise RuntimeError("country-groups.json 结构异常")
+    had_us = any(g.get("name") == US_GROUP for g in groups)
     for group in groups:
         if isinstance(group, dict) and isinstance(group.get("nodes"), list):
             group["nodes"] = [n for n in group["nodes"] if n not in dead_names]
     groups[:] = [g for g in groups if g.get("nodes")]
     us = next((g for g in groups if g.get("name") == US_GROUP), None)
-    if not us or len(us.get("nodes", [])) < MIN_US:
+    if had_us and (not us or len(us.get("nodes", [])) < MIN_US):
         raise RuntimeError("同步快照后美国组低于下限，拒绝提交")
 
     # COUNTRY_GROUPS 是 JS 重建代理组的成员来源，必须和 JSON 快照同步。
@@ -344,6 +347,7 @@ def sync_restart_snapshot(dead_names, dead_fps, pruned_defs=None):
     # JS 的 applyNodeLabels() 直接读 NODE_LABELS[key]，缺失会抛 ReferenceError，
     # 导致整个 script profile 执行失败、客户端回退订阅原生配置、自建组全部消失。
     country_block = (COUNTRY_BEGIN + "\nvar MAX_TOTAL_PROXIES = " + str(cap) + ";\n" +
+                     "var USE_VERIFIED_POOL = " + json.dumps(bool(countries.get("verified_only"))) + ";\n" +
                      "var COUNTRY_GROUPS = " +
                      json.dumps(groups, ensure_ascii=False, indent=2) + ";\n" +
                      "var NODE_LABELS = " +
@@ -451,7 +455,7 @@ def run_cleanup(args):
         return 0
     if not err:
         # 常态路径：没有 error 就直接结束，不发任何外网探测、不解析 YAML、不写日志。
-        # 2 小时兜底唤起因此只剩 2 次本地 unix socket 请求，资源开销可忽略。
+        # 常规空检查仅请求本地 unix socket，资源开销可忽略。
         say("无 error 节点，无需清理")
         if not args.dry_run:
             write_json(WATCH, {})

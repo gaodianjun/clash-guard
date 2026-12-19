@@ -29,19 +29,20 @@ import re
 import shutil
 import subprocess
 import sys
-import time
 from pathlib import Path
+
+from clash_guard_profile import active_profile
 
 W = Path(__file__).parent
 HOME = Path.home()
 D = HOME / "Library/Application Support/io.github.clash-verge-rev.clash-verge-rev"
-JS = D / "profiles" / "spuLGeytsVh4.js"
+_, JS, _ = active_profile()
 RUNTIME = D / "clash-verge.yaml"
 MIHOMO = "/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo"
 SRC = W / "node-country-map.json"
 OUT = W / "country-groups.json"
-POOL = W / "node-pool.json"
 LOCK = W / ".safe-country-update.lock"
+STAGING = W / "state/maintenance"
 SELECTORS = ["🚀 节点选择", "🐟 漏网之鱼", "☁️ CloudFlareCDN"]
 SMART_GROUP = "🚦 智能出口"
 US_GROUP = "🇺🇸 美国优选"
@@ -63,23 +64,14 @@ def capacity_cap():
 
 # 统一展示名：地区（实测出口）+ 物理入口（server:port）。
 # 订阅原名只是槽位、#n1 别名没有辨识度，两者都不再出现在客户端 UI。
-REGION_LABELS = {
-    "US": ("🇺🇸", "美国"), "SG": ("🇸🇬", "新加坡"), "GB": ("🇬🇧", "英国"),
-    "JP": ("🇯🇵", "日本"), "DE": ("🇩🇪", "德国"), "FR": ("🇫🇷", "法国"),
-    "CA": ("🇨🇦", "加拿大"), "AU": ("🇦🇺", "澳大利亚"), "NL": ("🇳🇱", "荷兰"),
-    "KR": ("🇰🇷", "韩国"), "IN": ("🇮🇳", "印度"), "BR": ("🇧🇷", "巴西"),
-}
+def region_names(groups):
+    return {group["loc"]: group["name"].removesuffix("优选") for group in groups}
 
 
 def endpoint_key(proxy):
     """实体唯一键：只由物理链路决定，Ruby / JS 都能从 proxy 自身算出来。"""
     return "%s:%s" % (str(proxy.get("server", "?")).lower(),
                       proxy.get("port", "?"))
-
-
-def display_label(loc, proxy):
-    flag, name = REGION_LABELS.get(str(loc or "").upper(), ("🌐", "待测"))
-    return "%s %s %s" % (flag, name, endpoint_key(proxy))
 
 
 def load_socket():
@@ -153,7 +145,7 @@ def filter_base(base_path, verified, out_path):
     不可达 / 跨国家漂移 / 无链证的节点既不进 proxies，也不被任何组引用。
     节点实体本身保存在 node-pool.json，若下次仍可用会被复用。
     """
-    names_file = Path("/tmp/clash-country-valid-names.json")
+    names_file = STAGING / "clash-country-valid-names.json"
     names_file.write_text(json.dumps(sorted(verified), ensure_ascii=False),
                           encoding="utf-8")
     ruby_filter = r'''
@@ -251,12 +243,16 @@ def main():
         and len(set(r.get("locs") or [])) == 1
         and r["name"] in identity_matched
     }
+    unverified = sorted(r["name"] for r in results
+                        if r.get("loc") and r["name"] not in verified)
+    verified_count = len(verified)
+    if "selected_fingerprints" in m:
+        selected = set(m["selected_fingerprints"])
+        verified.intersection_update(r["name"] for r in results if r.get("fingerprint") in selected)
     identity_mismatched = sorted(r.get("name") for r in results
                                  if r.get("name") and r.get("name") not in identity_matched)
     if identity_mismatched:
         print("  实体指纹不匹配，拒绝继承探测资格: %s" % ", ".join(identity_mismatched))
-    unverified = sorted(r["name"] for r in results
-                        if r.get("loc") and r["name"] not in verified)
     groups = []
     for g in m["groups"]:
         nodes = sorted([n for n in g["nodes"] if n in verified and n not in quarantine],
@@ -264,7 +260,7 @@ def main():
         if nodes:
             groups.append({"name": g["group"], "loc": g["loc"], "nodes": nodes})
 
-    print(f"实测 {len(results)} 节点 | 链证通过 {len(verified)} | "
+    print(f"实测 {len(results)} 节点 | 链证通过 {verified_count} | 最终选入 {len(verified)} | "
           f"跨国家隔离 {len(quarantine)} | 有出口但无链证 {len(unverified)}")
     for g in groups:
         print(f"  {g['name']:16s} {len(g['nodes']):2d} 个节点: {', '.join(g['nodes'])}")
@@ -276,25 +272,18 @@ def main():
     # 生成统一展示名标签：key = server:port，value = 「地区 + 物理入口」。
     # 组里仍用探测时的内部名（供 filter_base / 旧数据兼容），最终配置由
     # apply-clash-optimization.rb 与 Script profile 按标签统一改名。
-    loc_by_name = {}
-    for r in results:
-        if r.get("loc"):
-            loc_by_name[r["name"]] = r["loc"]
-    for g in groups:
-        for n in g["nodes"]:
-            loc_by_name[n] = g["loc"]
+    regions = region_names(groups)
     labels = {}
-    for name, proxy in source_defs.items():
-        labels.setdefault(endpoint_key(proxy),
-                          display_label(loc_by_name.get(name), proxy))
+    for group in groups:
+        for name in group["nodes"]:
+            endpoint = endpoint_key(source_defs[name])
+            labels.setdefault(endpoint, f"{regions[group['loc']]} {endpoint}")
     print("  展示名标签 %d 个，样例: %s" % (
         len(labels), " | ".join(sorted(labels.values())[:3])))
 
-    us_group = next((g for g in groups if g["loc"] == "US"), None)
-    if not us_group:
-        raise SystemExit("没有满足严格门槛的美国节点，已中止（配置未改动）。")
-    default = us_group["name"]
-    print(f"  默认组: {default} | 入口默认目标: {SMART_GROUP}")
+    default = US_GROUP
+    print(f"  美国优先: {'有可用成员' if any(g['loc'] == 'US' for g in groups) else '无可用成员'}"
+          f" | 入口默认目标: {SMART_GROUP}")
 
     old_managed_names = set()
     if OUT.exists():
@@ -310,6 +299,7 @@ def main():
         "sampled_at": m.get("sampled_at"),
         "default_group": default,
         "smart_group": SMART_GROUP,
+        "verified_only": "selected_fingerprints" in m,
         "managed_group_names": managed_group_names,
         "groups": groups,
         "labels": labels,
@@ -323,6 +313,7 @@ def main():
     cap = capacity_cap()
     block = ("/* BEGIN AUTO COUNTRY GROUPS */\n"
              "var MAX_TOTAL_PROXIES = " + str(cap) + ";\n"
+             "var USE_VERIFIED_POOL = " + json.dumps("selected_fingerprints" in m) + ";\n"
              "var COUNTRY_GROUPS = " +
              json.dumps(groups, ensure_ascii=False, indent=2) + ";\n"
              "var NODE_LABELS = " +
@@ -335,82 +326,9 @@ def main():
     if n != 1:
         raise SystemExit("JS 扩展里找不到 AUTO COUNTRY GROUPS 标记")
 
-    # 客户端重启/重建 profile 时只会加载订阅原始节点，事务里合并进来的
-    # 「实测可用实体」会全部丢失（21:43 实测：US 11 -> 6、GB 组消失）。
-    # 把这些实体的完整定义注入 JS，由 main() 的 applyPoolProxies 覆盖回去。
-    # 只注入本轮国家组真正引用的名字，且必须仍在 7 天有效期内的实体。
-    wanted = {name for g in groups for name in g["nodes"]}
-    defs = {}
-
-    # 软删除黑名单按「完整链路指纹」判断，绝不能按名字。
-    # 2026-11-11 体检发现：旧逻辑先从 node-pool.json 按名字取定义，订阅返回
-    # 同名新实体时，池里的旧故障实体会覆盖本轮验证通过的实体，并被注入
-    # POOL_PROXIES 绕过 JS 的 filterPrunedProxies，导致重启后故障节点复活。
-    fp_func, blocked_fps = None, set()
-    try:
-        import importlib.util
-        spec = importlib.util.spec_from_file_location(
-            "node_identity_helpers", str(W / "node-identity.py"))
-        ni = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(ni)
-        fp_func = ni.fingerprint
-        block = re.search(
-            r"/\* BEGIN AUTO PRUNED PROXIES \*/\s*var PRUNED_PROXIES = (.*?);\s*"
-            r"/\* END AUTO PRUNED PROXIES \*/", JS.read_text(encoding="utf-8"), re.S)
-        if block:
-            blocked_fps = {fp_func(p) for p in json.loads(block.group(1))
-                           if isinstance(p, dict)}
-    except Exception as exc:
-        raise SystemExit("软删除指纹读取失败，拒绝降级为按名字注入: %s" % exc)
-
-    # 优先使用「本轮隔离实例验证过」的候选配置与运行配置：同名时这里的实体
-    # 才是本轮真正通过的链路。旧节点池只做兜底，且必须排除软删除黑名单。
-    extra = None
-    if "--from" in sys.argv:
-        idx = sys.argv.index("--from")
-        if idx + 1 < len(sys.argv):
-            extra = Path(sys.argv[idx + 1])
-    for src_path in (extra, RUNTIME):
-        if not src_path or not src_path.exists():
-            continue
-        try:
-            out = subprocess.check_output(
-                ["ruby", "-ryaml", "-rjson", "-e",
-                 'c=YAML.load_file(ARGV[0]);puts JSON.generate(c["proxies"]||[])',
-                 str(src_path)], text=True, timeout=30, stderr=subprocess.DEVNULL)
-            for p in json.loads(out):
-                if isinstance(p, dict) and p.get("name") in wanted and p["name"] not in defs:
-                    defs[p["name"]] = p
-        except Exception as exc:
-            print("  补充实体读取失败(忽略): %s" % exc)
-
-    if POOL.exists():
-        pool = json.loads(POOL.read_text(encoding="utf-8"))
-        ttl = int(pool.get("ttl_seconds") or 7 * 24 * 3600)
-        quarantine_ttl = int(pool.get("quarantine_ttl_seconds") or 30 * 24 * 3600)
-        now = time.time()
-        for item in pool.get("nodes", []):
-            proxy = item.get("proxy")
-            if not isinstance(proxy, dict) or proxy.get("name") not in wanted:
-                continue
-            if proxy["name"] in defs:
-                continue
-            window = quarantine_ttl if item.get("quarantined") else ttl
-            if now - (item.get("last_verified_at") or 0) > window:
-                continue
-            if fp_func and fp_func(proxy) in blocked_fps:
-                continue
-            defs[proxy["name"]] = proxy
-    pool_proxies = [defs[n] for n in sorted(wanted) if n in defs][:cap]
-    missing = wanted - set(defs)
-    if missing:
-        print("  警告: %d 个节点缺实体定义，POOL 段不完整(不阻断): %s"
-              % (len(missing), ", ".join(sorted(missing))))
-    # 注入区块也要用统一展示名，否则客户端重建时按名字覆盖会留下订阅原名。
-    for proxy in pool_proxies:
-        label = labels.get(endpoint_key(proxy))
-        if label:
-            proxy["name"] = label
+    # 只缓存本轮选入国家组且已经过指纹核对的节点定义。
+    wanted = {name for group in groups for name in group["nodes"]}
+    pool_proxies = [proxy for name, proxy in source_defs.items() if name in wanted]
     pool_block = ("/* BEGIN AUTO POOL PROXIES */\n"
                   "var POOL_PROXIES = " +
                   json.dumps(pool_proxies, ensure_ascii=False, indent=2) + ";\n"
@@ -441,14 +359,15 @@ def main():
     # 只把本轮严格验证通过的节点写进最终运行配置：
     # 不可达、跨国家漂移、无链证的节点一律不进 proxies，也不被任何组引用。
     # 节点实体本身保存在 node-pool.json（若仍可用，下次订阅更新会复用）。
-    filtered = Path("/tmp/clash-country-filtered-base.yaml")
+    STAGING.mkdir(mode=0o700, parents=True, exist_ok=True)
+    filtered = STAGING / "clash-country-filtered-base.yaml"
     stat = filter_base(base, verified, filtered)
     print(f"只保留可用节点: {stat['before']} -> {stat['after']}（其余不写入运行配置）")
     if stat["after"] == 0:
         raise SystemExit("过滤后无可用节点，已中止（配置未改动）")
     base = filtered
 
-    tmp = Path("/tmp/clash-country-final.yaml")
+    tmp = STAGING / "clash-country-final.yaml"
     subprocess.run(["ruby", str(W / "apply-clash-optimization.rb"),
                     str(base), str(tmp)], check=True)
     check = subprocess.run([MIHOMO, "-t", "-f", str(tmp), "-d", str(D)],

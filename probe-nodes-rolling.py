@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """Clash 节点滚动出口探测。
 
-顺序：全部节点第 1 轮 -> 第一轮成功者第 2 轮 -> 前两轮国家一致者第 3 轮。
-第 1、2 轮国家不一致时立即隔离，不进入第 3 轮。轮间按整轮耗时自然拉开，
-并额外等待 ROUND_GAP 秒，避免连续短时采样掩盖出口漂移。
+第一轮探测全部节点，第二轮只复核第一轮通过的节点。
+两轮都确认连接经过目标节点且出口国家一致，才会归入该国家。
 """
+import argparse
+from concurrent.futures import ThreadPoolExecutor
 import importlib.util
 import json
 import re
 import subprocess
 import time
+from urllib.parse import urlencode
 from pathlib import Path
 
 W = Path(__file__).resolve().parent
@@ -23,8 +25,8 @@ IDENTITY_SPEC = importlib.util.spec_from_file_location("node_identity", IDENTITY
 identity = importlib.util.module_from_spec(IDENTITY_SPEC)
 IDENTITY_SPEC.loader.exec_module(identity)
 
-ROUNDS = 3
-ROUND_GAP = 30
+ROUNDS = 2
+ROUND_GAP = 8
 OUT = W / "node-country-map.json"
 
 # 实体节点筛选统一由 probe-all-nodes.py::entity_nodes 提供：
@@ -43,7 +45,21 @@ def sample_node(name):
     return switched, sample, verdict
 
 
+def delay_ms(name):
+    query = urlencode({"url": "https://www.gstatic.com/generate_204",
+                       "timeout": 5000, "expected": 204})
+    try:
+        reading = json.loads(base.api("GET", base.ppath(name) + "/delay?" + query))
+        delay = reading.get("delay")
+        return delay if type(delay) is int and delay > 0 else None
+    except (ValueError, AttributeError):
+        return None
+
+
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--plan", type=Path)
+    args = parser.parse_args()
     base.SOCK = base.load_socket()
     data = json.loads(base.api("GET", "/proxies"))["proxies"]
     nodes = base.entity_nodes(data)
@@ -146,10 +162,25 @@ def main():
             "success_rate": f"{len(locs)}/{ROUNDS}",
         })
 
+    qualified = [result for result in results if result["qualified"]]
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        for result, delay in zip(qualified, executor.map(delay_ms, (r["name"] for r in qualified))):
+            result["delay_ms"] = delay
+
+    selection = {}
+    if args.plan:
+        plan = json.loads(args.plan.read_text(encoding="utf-8"))
+        current, fills = identity.select_verified(plan, results)
+        selection = {"subscription_fingerprints": plan["subscription_fingerprints"],
+                     "selected_fingerprints": current + fills}
+        print(f"正式配置目标 {plan['target']} 个 | 本批通过并保留 {len(current)} 个"
+              f" | 历史补位 {len(fills)} 个 | 剩余缺口 {plan['target']-len(current)-len(fills)} 个")
+        selected = set(current + fills)
+        qualified = [r for r in qualified if r["fingerprint"] in selected]
+
     by_country = {}
-    for result in results:
-        if result["qualified"]:
-            by_country.setdefault(result["loc"], []).append(result["name"])
+    for result in qualified:
+        by_country.setdefault(result["loc"], []).append(result["name"])
     groups = [
         {"loc": loc, "group": base.group_name(loc), "nodes": names}
         for loc, names in sorted(by_country.items(), key=lambda item: (-len(item[1]), item[0]))
@@ -171,6 +202,7 @@ def main():
         "drifty": drifty,
         "rejected": rejected,
         "results": results,
+        **selection,
     }, ensure_ascii=False, indent=2), encoding="utf-8")
 
     print("\n=== 严格合格国家组 ===")

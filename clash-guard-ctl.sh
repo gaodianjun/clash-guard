@@ -19,7 +19,7 @@ case "${1:-status}" in
     if [ -x "$REG" ]; then "$REG" status; else echo "registrar 不存在"; fi
     echo
     echo "===== 守护状态 ====="
-    echo "无常驻进程；订阅文件事件 / 每7天完整重测(12:30后) / 2 小时兜底唤起，跑完即退"
+    echo "订阅变化触发，每日 12:30 检查；距上次成功满 7 天才完整重测，检查后退出"
     /usr/bin/python3 "$W/clash-guard-worker.py" --status 2>&1
     echo
     echo "===== 最近 8 条日志 ====="
@@ -48,6 +48,15 @@ case "${1:-status}" in
     echo "已请求立即维护（含一次秒级热重载），守护已被唤起"
     echo "用 '$0 日志 80' 查看进度"
     ;;
+  pool|历史池)
+    /usr/bin/python3 -B "$W/node-identity.py" status
+    ;;
+  pool-remove|移除历史)
+    /usr/bin/python3 -B "$W/node-identity.py" remove "${2:?请提供历史节点指纹或精确名称}"
+    ;;
+  pool-allow|解除排除)
+    /usr/bin/python3 -B "$W/node-identity.py" allow "${2:?请提供排除指纹}"
+    ;;
   prune|清理)
     /usr/bin/python3 "$W/prune-dead-nodes.py" --force
     ;;
@@ -64,7 +73,7 @@ case "${1:-status}" in
     "$REG" unregister
     ;;
   *)
-    echo "用法: ${0##*/} 状态|日志 [行数]|启动|单次|维护|清理|演练|自检|启用|停用"
-    echo "兼容: status|log|start|once|maintain|prune|dryrun|verify|enable|disable"
+    echo "用法: ${0##*/} 状态|日志 [行数]|启动|单次|维护|历史池|移除历史 <指纹>|解除排除 <指纹>|清理|演练|自检|启用|停用"
+    echo "兼容: status|log|start|once|maintain|pool|pool-remove <id>|pool-allow <id>|prune|dryrun|verify|enable|disable"
     ;;
 esac

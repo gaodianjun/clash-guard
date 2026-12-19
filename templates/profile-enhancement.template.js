@@ -28,6 +28,7 @@
 
 /* BEGIN AUTO COUNTRY GROUPS */
 var MAX_TOTAL_PROXIES = 50;
+var USE_VERIFIED_POOL = false;
 var COUNTRY_GROUPS = [];
 var NODE_LABELS = {};
 var DEFAULT_GROUP = "🇺🇸 美国优选";
@@ -43,6 +44,10 @@ var PRUNED_PROXIES = [];
 /* END AUTO PRUNED PROXIES */
 
 /* BEGIN AUTO REGION LINES */
+var REGION_TEMPLATE_COUNT = 4;
+var REGION_HEALTH_URL = "https://www.google.com/generate_204";
+var REGION_DEFAULT_GROUP = "🇺🇸 美国优选";
+var REGION_LINES = [];
 /* END AUTO REGION LINES */
 
 var HEALTH_URL = "https://www.gstatic.com/generate_204";
@@ -169,17 +174,19 @@ function filterPrunedProxies(config) {
 function applyPoolProxies(config) {
   if (!POOL_PROXIES || POOL_PROXIES.length === 0) return;
   var src = config.proxies || [];
-  var pool = {}, ordered = [], kept = [], i, nm;
+  var pool = {}, verified = {}, ordered = [], kept = [], i, nm;
   for (i = 0; i < POOL_PROXIES.length; i++) {
     if (POOL_PROXIES[i] && POOL_PROXIES[i].name) {
-      pool[POOL_PROXIES[i].name] = POOL_PROXIES[i];
-      ordered.push(POOL_PROXIES[i]);
+      pool[POOL_PROXIES[i].name] = true;
+      verified[identityKey(POOL_PROXIES[i])] = true;
+      ordered.push(cloneProxy(POOL_PROXIES[i]));
     }
   }
   for (i = 0; i < src.length; i++) {
     nm = typeof src[i] === "string" ? src[i] : src[i].name;
-    if (Object.prototype.hasOwnProperty.call(pool, nm)) continue;
-    kept.push(src[i]);
+    if (Object.prototype.hasOwnProperty.call(pool, nm) || verified[identityKey(src[i])]) continue;
+    // 已提交的国家组使用最后一轮核验快照，等守护提交后再切换订阅。
+    if (typeof USE_VERIFIED_POOL === "undefined" || !USE_VERIFIED_POOL) kept.push(src[i]);
   }
   for (i = 0; i < ordered.length; i++) kept.push(ordered[i]);
   config.proxies = kept;
@@ -196,7 +203,7 @@ function applyNodeLabels(config) {
     p = src[i];
     if (!p || typeof p !== "object") continue;
     key = String(p.server || "?").toLowerCase() + ":" + p.port;
-    label = NODE_LABELS[key] || ("🌐 待测 " + key);
+    label = NODE_LABELS[key] || p.name;
     if (used[label]) { used[label] += 1; label = label + " #" + used[label]; }
     else { used[label] = 1; }
     old = p.name;
@@ -220,18 +227,23 @@ function applyNodeLabels(config) {
 
 function main(config, profileName) {
   filterPrunedProxies(config);
-  applyNodeLabels(config);
-  // 订阅基线：此刻 config.proxies 里只有本版订阅实体（已完成规范命名），
-  // POOL_PROXIES 的历史池还没叠加。硬顶裁剪时以此为准优先保留新订阅，
-  // 绝不出现「更新了订阅、生效的却全是历史节点」。
-  var subscriptionNames = {};
+  var subscriptionIdentities = {};
   var inputProxies = config.proxies || [];
   for (var k = 0; k < inputProxies.length; k++) {
-    var sn = typeof inputProxies[k] === "string" ? inputProxies[k]
-             : (inputProxies[k] && inputProxies[k].name);
-    if (sn) subscriptionNames[sn] = true;
+    var inputProxy = inputProxies[k];
+    subscriptionIdentities[identityKey(inputProxy) || inputProxy] = true;
   }
   applyPoolProxies(config);
+  applyNodeLabels(config);
+  // 历史池可能为同一个订阅实体补上已验证的名字，仍按订阅实体优先保留。
+  var subscriptionNames = {};
+  var availableProxies = config.proxies || [];
+  for (k = 0; k < availableProxies.length; k++) {
+    var candidate = availableProxies[k];
+    if (subscriptionIdentities[identityKey(candidate) || candidate]) {
+      subscriptionNames[typeof candidate === "string" ? candidate : candidate.name] = true;
+    }
+  }
   var rules = config.rules || [];
   var groups = config["proxy-groups"] || [];
   var i, j, r, g, filtered, idx, spec, available, orderedNames;
@@ -399,7 +411,7 @@ function main(config, profileName) {
     g.proxies = fallbackMembers.slice(0);
   }
 
-  // ---- 6. 旧的静态国家组（回退选项，成员名失效时自动跳过）----
+  // ---- 6. 实测出口国家组，交由 mihomo 按延迟选择节点----
   var legacyBuilt = [];
   for (i = 0; i < COUNTRY_GROUPS.length; i++) {
     spec = COUNTRY_GROUPS[i];
@@ -417,12 +429,13 @@ function main(config, profileName) {
       groups[idx].type = GROUP_TYPE;
       groups[idx].url = HEALTH_URL;
       groups[idx].interval = GROUP_INTERVAL;
-      groups[idx].tolerance = GROUP_TOLERANCE;
+      groups[idx].lazy = true;
+      groups[idx].tolerance = 0;
       groups[idx].proxies = available;
     } else {
       groups.push({
         name: spec.name, type: GROUP_TYPE, url: HEALTH_URL,
-        interval: GROUP_INTERVAL, tolerance: GROUP_TOLERANCE, proxies: available
+        interval: GROUP_INTERVAL, lazy: true, tolerance: 0, proxies: available
       });
     }
     legacyBuilt.push(spec.name);
@@ -447,16 +460,6 @@ function main(config, profileName) {
   var smartProxies = [];
   var usPreferred = usNodes.length > 0 && usReady;
   if (usPreferred) {
-    for (j = 0; j < groups.length; j++) {
-      if (groups[j].name === DEFAULT_GROUP) {
-        groups[j].type = GROUP_TYPE;
-        groups[j].url = HEALTH_URL;
-        groups[j].interval = 300;
-        groups[j].lazy = true;
-        groups[j].tolerance = Math.max(GROUP_TOLERANCE, 100);
-        groups[j].proxies = usNodes.slice(0);
-      }
-    }
     smartProxies.push(DEFAULT_GROUP);
     // 第二层仍是美国具体节点，防止美国组自身的嵌套健康检查短暂误报。
     for (i = 0; i < usNodes.length; i++) smartProxies.push(usNodes[i]);

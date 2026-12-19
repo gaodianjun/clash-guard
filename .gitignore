@@ -22,6 +22,6 @@ state/
 *.js
 !templates/profile-enhancement.template.js
 
-# 由 configure.sh 生成的本机副本
+# 本机配置和订阅数据
 clash-guard-required-config.json
 profiles/

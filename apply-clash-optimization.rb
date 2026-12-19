@@ -1,5 +1,5 @@
 #!/usr/bin/env ruby
-# 把 spuLGeytsVh4.js 的等价变换一次性应用到 Clash Verge 已生成的运行配置。
+# 把增强脚本的等价变换一次性应用到 Clash Verge 已生成的运行配置。
 # JS 扩展负责订阅更新后自动复现；本脚本负责让改动立即生效。
 # 【生产必需 · 勿删】策略组参数来自同目录 clash-guard-required-config.json。
 # 该文件不是实验残留：health_url / group_interval / default_group / template_count
@@ -12,7 +12,8 @@ require 'json'
 REGIONS_PATH = File.join(__dir__, 'clash-guard-required-config.json')
 abort "缺少必需配置 #{REGIONS_PATH}" unless File.exist?(REGIONS_PATH)
 REGIONS = JSON.parse(File.read(REGIONS_PATH, encoding: 'utf-8'))
-REGION_LINES = REGIONS['regions'] || []
+PROBE_ONLY = ENV['CLASH_GUARD_PROBE'] == '1'
+REGION_LINES = PROBE_ONLY ? [] : (REGIONS['regions'] || [])
 REGION_HEALTH = REGIONS['health_url']
 TEMPLATE_COUNT = (REGIONS['template_count'] || 12).to_i
 DEFAULT_REGION = REGIONS['default_group'].to_s
@@ -97,7 +98,7 @@ base = raw.reject { |p| derived_proxy.call(p) }
 # 使最终 cfg['proxies'] = base + derived 不超过 MAX_TOTAL_PROXIES。
 derived_reserve = [REGION_LINES.size * TEMPLATE_COUNT, MAX_TOTAL_PROXIES / 2].min
 allowed_base = [MAX_TOTAL_PROXIES - derived_reserve, 1].max
-base = base.first(allowed_base) if base.size > allowed_base
+base = base.first(allowed_base) if !PROBE_ONLY && base.size > allowed_base
 
 # 3a) 统一显示名：地区（实测出口）+ 物理入口（server:port）。
 # 名字只由实体本身决定，同一实体跨订阅批次保持一致；订阅原名与 #n 别名
@@ -107,7 +108,7 @@ label_used = {}
 base.each do |p|
   next unless p.is_a?(Hash)
   key = "#{p['server'].to_s.downcase}:#{p['port']}"
-  label = NODE_LABELS[key] || "🌐 待测 #{key}"
+  label = NODE_LABELS[key] || p['name']
   if label_used.key?(label)
     label_used[label] += 1
     label = "#{label} ##{label_used[label]}"
@@ -207,14 +208,14 @@ groups.each do |g|
   g['proxies'] = proxy_names.dup
 end
 
-# 6) 旧静态国家组（回退选项，成员名失效时自动跳过）
+# 6) 实测出口国家组，交由 mihomo 按延迟选择节点
 legacy_built = []
 COUNTRY_GROUPS.each do |spec|
   available = spec['nodes'].select { |n| proxy_names.include?(n) }
   next if available.empty?
   existing = groups.find { |g| g['name'] == spec['name'] }
   attrs = { 'type' => GROUP_TYPE, 'url' => HEALTH,
-            'interval' => GROUP_INTERVAL, 'tolerance' => GROUP_TOLERANCE,
+            'interval' => GROUP_INTERVAL, 'lazy' => true, 'tolerance' => 0,
             'proxies' => available }
   if existing
     existing.merge!(attrs)
@@ -234,12 +235,6 @@ unless proxy_names.empty?
   us_spec = COUNTRY_GROUPS.find { |g| g['loc'] == 'US' }
   us_nodes = ((us_spec || {})['nodes'] || []).select { |n| proxy_names.include?(n) }
   attrs = if !us_nodes.empty? && us_spec
-    us_group = groups.find { |g| g['name'] == us_spec['name'] }
-    if us_group
-      us_group.merge!('type' => GROUP_TYPE, 'url' => HEALTH, 'interval' => 300,
-                      'lazy' => true,
-                      'tolerance' => [GROUP_TOLERANCE, 100].max, 'proxies' => us_nodes)
-    end
     non_us_backup = proxy_names.reject { |n| us_nodes.include?(n) }
     { 'type' => 'fallback', 'url' => HEALTH, 'interval' => 317, 'lazy' => true,
       'proxies' => [us_spec['name']] + us_nodes + non_us_backup }

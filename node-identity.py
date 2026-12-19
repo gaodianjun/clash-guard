@@ -1,27 +1,13 @@
 #!/usr/bin/env python3
-"""按「实际链路」识别节点，并维护可用节点池。
+"""按完整连接指纹去重，维护跨订阅批次的本机历史池。
 
-背景：上游订阅 动态订阅每次请求返回不同的 IP/端口，节点名 订阅节点N 只是
-槽位，同名不等于同一节点、不同名也可能是同一实体。所以这里：
-  * 指纹 = 归一化后的链路字段（server/port/type/uuid/servername/ws-opts/headers...），
-    **不含 name**；
-  * 节点池保存验证通过节点的「完整配置实体」，而不只是名字；
-  * 订阅更新时做「旧可用实体 + 新订阅实体」合并去重，旧实体优先保留原名
-    （用户手动选中的名字因此不会指向另一个实体），新订阅里同名不同实体的改别名。
-  * 软删除生命周期由成功完整维护推进：30 天且至少 4 次维护未恢复，才从池里
-    清除完整实体；精简指纹墓碑在原订阅连续 30 天不再出现后退出。
-  * 容量：每轮候选 = 本版订阅全部实体（服务端可调，不假设固定数）+
-    按剩余额度补回的历史池实体；最终实体总数受 max_total_proxies 硬顶约束
-    （默认 50，可在必需参数源里配置）。可用实体数允许超过单批订阅数，
-    但客户端列表不会随订阅批次一直涨。
-
-用法：
-  node-identity.py plan --runtime <运行yaml> --subscription <新订阅yaml> --out <plan.json>
-  node-identity.py update-pool --config <最终运行yaml> --map <node-country-map.json>
-  node-identity.py status
+新订阅节点达到 200 ms 门槛才入池。每轮在隔离内核复测订阅与历史节点，
+历史节点只补本轮缺口。连续三次可靠的失败复测淘汰旧记录。
+手动移除另记录指纹排除状态，后续订阅维护不会重新收录。
 """
 import argparse
 import datetime
+import fcntl
 import hashlib
 import json
 import os
@@ -31,16 +17,16 @@ import sys
 import time
 from pathlib import Path
 
+from clash_guard_profile import active_profile
+
 W = Path(__file__).resolve().parent
 POOL = W / "node-pool.json"
 D = Path.home() / "Library/Application Support/io.github.clash-verge-rev.clash-verge-rev"
-REMOTE = D / "profiles/YOUR_PROFILE_UID.yaml"
-JS = D / "profiles/spuLGeytsVh4.js"
+REMOTE, JS, _ = active_profile()
 PRUNED = Path.home() / ".local/share/clash-guard-state/pruned-nodes.json"
-POOL_LIMIT = 20               # 合并时最多复用多少个历史可用实体，控制探测规模
-POOL_TTL = 7 * 24 * 3600        # 超过 7 天没验证通过的活跃实体不再进入候选
-QUARANTINE_TTL = 30 * 24 * 3600 # 软删除隔离期：30 天内仍可被带回维护重测
-QUARANTINE_LIMIT = 12           # 每轮最多带回多少个隔离实体，控制探测规模
+POOL_DELAY_LIMIT = 200
+POOL_FAILURE_LIMIT = 3
+LOCK = W / ".safe-country-update.lock"
 # 最终实体总数硬顶（默认，可配置）：单批订阅节点全收，但要给客户端列表封顶。
 # 上游订阅 每次订阅换一批 IP，历史池会不断攒旧入口；不封顶列表就会一直涨。
 # 可用实体数仍允许超过单批订阅数（如订阅 35 -> 最多 50），但绝不超过硬顶。
@@ -119,14 +105,18 @@ def load_pool():
         data = json.loads(POOL.read_text(encoding="utf-8"))
     except Exception as exc:
         raise RuntimeError("node-pool.json 无法解析，拒绝按空池覆盖") from exc
-    if not isinstance(data, dict) or not isinstance(data.get("nodes"), list):
+    if (not isinstance(data, dict) or not isinstance(data.get("nodes"), list)
+            or not isinstance(data.get("excluded_fingerprints", []), list)):
         raise RuntimeError("node-pool.json 结构异常，拒绝按空池覆盖")
     return data
 
 
 def save_pool(data):
     tmp = POOL.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        os.fchmod(handle.fileno(), 0o600)
+        json.dump(data, handle, ensure_ascii=False, indent=2)
     tmp.replace(POOL)
 
 
@@ -243,12 +233,12 @@ def validate_js_text(text):
         tmp.unlink(missing_ok=True)
 
 
-def update_pruned_lifecycle(qualified_proxies, pool_before, now=None):
+def update_pruned_lifecycle(qualified_proxies, now=None):
     """在一次成功完整维护后推进软删除生命周期。
 
     阶段一：软删除满 30 天且累计 4 次成功维护仍未恢复，才从节点池清除完整实体。
     阶段二：精简指纹墓碑继续阻止旧订阅复活；原订阅连续 30 天不再出现才清除。
-    返回 (要保留的历史池条目, 生命周期统计)。
+    返回软删除状态、JS 与生命周期统计。
     """
     now = now or time.time()
     state = load_json(PRUNED, {"nodes": []})
@@ -335,19 +325,6 @@ def update_pruned_lifecycle(qualified_proxies, pool_before, now=None):
     new_tombstones = [p for p in tombstones if fingerprint(p) not in removed_tombstone_fps]
     new_js_text = inject_pruned_defs(js_text, new_tombstones)
 
-    # 未到物理淘汰门槛的软删除实体继续留池供下次隔离重测；已恢复实体由本轮结果重建。
-    blocked_from_pool = physical_purged_fps | tombstone_purged_fps
-    keep_pool = []
-    for entry in pool_before.get("nodes", []):
-        proxy = entry.get("proxy") if isinstance(entry, dict) else None
-        if not isinstance(proxy, dict):
-            continue
-        fp = fingerprint(proxy)
-        if fp in qualified_fps or fp in blocked_from_pool:
-            continue
-        if any(r.get("fingerprint") == fp for r in kept_records):
-            keep_pool.append(entry)
-
     state["nodes"] = kept_records
     state["updated_at"] = now_iso()
     state["lifecycle"] = {
@@ -359,11 +336,10 @@ def update_pruned_lifecycle(qualified_proxies, pool_before, now=None):
     state["fingerprint_snapshot_count"] = len(new_tombstones)
     state["fingerprint_snapshot_updated_at"] = now_iso()
 
-    return keep_pool, state, new_js_text, {
+    return state, new_js_text, {
         "restored": len(restored_fps),
         "pool_purged": len(physical_purged_fps),
         "tombstones_purged": len(tombstone_purged_fps),
-        "retained_for_retest": len(keep_pool),
     }
 
 
@@ -385,46 +361,15 @@ def candidate_cap():
     return HARD_CAP_DEFAULT
 
 
-def candidate_budget(subscription_count):
-    """订阅数由服务端决定，不假设固定值（35 只是当前这一批的数量）。
-
-    最终实体总数硬顶：候选 = 本版订阅（最多 cap 个）+ 历史池（补足剩余额度）。
-    订阅本身超过硬顶时不再补历史池，由 build_plan 按订阅顺序保留前 cap 个。
-    返回 (活跃名额, 隔离名额, 硬顶, 预计候选数, 是否触发裁剪)。
-    """
-    cap = candidate_cap()
-    sub_kept = min(int(subscription_count), cap)
-    budget = max(0, cap - sub_kept)
-    active = min(POOL_LIMIT, budget * 2 // 3)
-    quarantine = min(QUARANTINE_LIMIT, budget - active)
-    estimate = sub_kept + active + quarantine
-    raw = int(subscription_count) + POOL_LIMIT + QUARANTINE_LIMIT
-    return active, quarantine, cap, estimate, raw > cap
-
-
-def live_pool_nodes(pool, now=None, active_limit=None, quarantine_limit=None):
-    """活跃实体 + 软删除隔离待重测实体，分类以完整指纹墓碑为准。
-
-    不能依赖历史池条目里的 quarantined 标志：旧数据没有该字段，生产池中 11 个
-    软删除实体因此曾被误当活跃节点，继续受 7 天 TTL 和 20 个名额限制。
-    """
-    now = now or time.time()
-    pruned_fps = {fingerprint(p) for p in pruned_defs()}
-    active, quarantine = [], []
-    for raw in pool.get("nodes", []):
-        if not isinstance(raw, dict) or not isinstance(raw.get("proxy"), dict):
-            continue
-        n = dict(raw)
-        is_quarantined = fingerprint(n["proxy"]) in pruned_fps
-        n["quarantined"] = is_quarantined
-        window = QUARANTINE_TTL if is_quarantined else POOL_TTL
-        if now - (n.get("last_verified_at") or 0) > window:
-            continue
-        (quarantine if is_quarantined else active).append(n)
-    active.sort(key=lambda n: n.get("last_verified_at") or 0, reverse=True)
-    quarantine.sort(key=lambda n: n.get("last_verified_at") or 0, reverse=True)
-    return (active[:active_limit if active_limit is not None else POOL_LIMIT] +
-            quarantine[:quarantine_limit if quarantine_limit is not None else QUARANTINE_LIMIT])
+def pool_entries(pool):
+    excluded = set(pool.get("excluded_fingerprints", []))
+    entries = {}
+    for entry in pool["nodes"]:
+        if isinstance(entry, dict) and isinstance(entry.get("proxy"), dict):
+            fp = fingerprint(entry["proxy"])
+            if fp not in excluded:
+                entries[fp] = entry
+    return entries
 
 
 def alias_for(name, used, all_names, proxy):
@@ -446,187 +391,113 @@ def alias_for(name, used, all_names, proxy):
 
 
 def build_plan(runtime_path, subscription_path, keep_names=None):
-    """旧可用实体 + 新订阅实体，按链路指纹去重，生成完整 proxies 列表。
-
-    只复用「池里验证通过」的实体，不把运行配置中已知不可用的节点带进来；
-    另外强制保留当前手动选中的具体节点实体（即使它没通过最近一次验证）。
-    """
-    pool = load_pool()
-    subscription = yaml_proxies(subscription_path)
-    active_limit, quarantine_limit, cap, estimate, over_cap = candidate_budget(
-        len(subscription))
-    wanted = set(keep_names or ())
-    runtime = yaml_proxies(runtime_path) if wanted else []
-    all_names = ({str(p.get("name")) for p in (runtime + subscription)}
-                 | {str(n.get("proxy", {}).get("name")) for n in pool.get("nodes", [])})
-
-    kept, kept_fps = [], {}
-    # 1) 当前手动选中的具体节点：原名绝对优先，保证用户选的名字不换实体
-    for proxy in runtime:
-        name = str(proxy.get("name"))
-        if name not in wanted:
-            continue
-        fp = fingerprint(proxy)
-        if fp not in kept_fps:
-            kept_fps[fp] = name
-            kept.append(dict(proxy))
-    # 2) 池里最近验证通过的实体补回来；名字撞车时让池实体改别名。
-    # live_pool_nodes 已对活跃/隔离分别限额，这里不能再用总数 POOL_LIMIT 截断，
-    # 否则排在活跃节点后的隔离实体仍然永远进不了重测候选。
-    for entry in live_pool_nodes(pool, active_limit=active_limit,
-                                 quarantine_limit=quarantine_limit):
-        proxy = dict(entry["proxy"])
-        fp = fingerprint(proxy)
-        if fp in kept_fps:
-            continue
-        used = {str(p.get("name")) for p in kept}
-        name = str(proxy.get("name"))
-        if name in used:
-            name = alias_for(name, used, all_names, proxy)
-            proxy["name"] = name
-        kept_fps[fp] = name
-        kept.append(proxy)
-
-    used = {str(p.get("name")) for p in kept}
-    merged = list(kept)
-    new_nodes, renamed, duplicates = [], {}, []
-    # 3) 新订阅节点：同指纹复用旧实体；同名不同实体改别名；其余原样加入
-    for proxy in subscription:
-        fp = fingerprint(proxy)
-        if fp in kept_fps:
-            duplicates.append({"name": proxy.get("name"), "reuse": kept_fps[fp]})
-            continue
-        item = dict(proxy)
-        name = str(item.get("name", ""))
-        if name in used:
-            new_name = alias_for(name, used, all_names, item)
-            renamed[name] = new_name
-            item["name"] = new_name
-            name = new_name
+    """本批订阅和历史池都参与隔离复测，正式配置的容量在探测后计算。"""
+    current = {}
+    for proxy in yaml_proxies(subscription_path):
+        current.setdefault(fingerprint(proxy), proxy)
+    pool = pool_entries(load_pool())
+    preferred = {fingerprint(p): p["name"] for p in yaml_proxies(runtime_path)
+                 if p.get("name") in (keep_names or [])} if keep_names else {}
+    merged, used = [], set()
+    known_names = {p.get("name") for p in current.values()}
+    candidates = {**{fp: entry["proxy"] for fp, entry in pool.items()}, **current}
+    for fp in dict.fromkeys([*current, *pool]):
+        proxy = dict(candidates[fp])
+        name = preferred.get(fp) or proxy["name"]
+        if name in used or name in {"DIRECT", "REJECT", "GLOBAL"}:
+            name = alias_for(name, used, known_names, proxy)
         used.add(name)
-        kept_fps[fp] = name
-        merged.append(item)
-        new_nodes.append(name)
+        proxy["name"] = name
+        merged.append(proxy)
 
-    # 4) 硬顶裁剪：手动选中 > 本版订阅（池里已验证过的优先）> 历史池。
-    # 同级按 server:port 排序，保证订阅换批、多轮更新时名单稳定不抖动；
-    # 订阅本身超过硬顶时按订阅原顺序保留前 cap 个，历史池一个都不补。
-    sub_fps = {fingerprint(p) for p in subscription}
-    pool_fps = {fingerprint(n["proxy"]) for n in pool.get("nodes", [])
-                if isinstance(n, dict) and isinstance(n.get("proxy"), dict)}
-    wanted_fps = {fingerprint(p) for p in runtime
-                  if str(p.get("name")) in wanted}
-
-    def rank(item):
-        fp = fingerprint(item)
-        if fp in wanted_fps:
-            priority = 0
-        elif fp in sub_fps:
-            priority = 1 if fp in pool_fps else 2
-        else:
-            priority = 3
-        return (priority, str(item.get("server", "")).lower(),
-                int(item.get("port") or 0), fp)
-
-    ranked = sorted(merged, key=rank)
-    dropped = ranked[cap:]
-    merged = ranked[:cap]
-    subscription_dropped = sum(1 for p in dropped if fingerprint(p) in sub_fps)
-
-    plan = {
-        "generated_at": now_iso(),
-        "proxies": merged,
-        "selector_names": SELECTORS,
-        "stats": {
-            "kept_old_total": len(kept),
-            "keep_names": sorted(wanted),
-            "subscription_proxies": len(subscription),
-            "max_total_proxies": cap,
-            "candidate_estimate": estimate,
-            "cap_triggered": over_cap,
-            "pool_budget": {"active": active_limit, "quarantine": quarantine_limit},
-            "reused_by_fingerprint": len(duplicates),
-            "renamed": renamed,
-            "new_nodes": new_nodes,
-            "merged_total": len(merged),
-            "capped_dropped": len(dropped),
-            "subscription_dropped": subscription_dropped,
-        },
-    }
-    return plan
+    config = load_json(REQUIRED_CONFIG, {})
+    cap = candidate_cap()
+    region_reserve = min(len(config.get("regions") or [])
+                         * int(config.get("template_count") or 12), cap // 2)
+    return {"proxies": merged, "selector_names": SELECTORS,
+            "subscription_fingerprints": list(current),
+            "history_fingerprints": list(pool),
+            "preferred_fingerprints": list(preferred),
+            "target": min(len(current), max(1, cap - region_reserve))}
 
 
-def update_pool(config_path, map_path):
-    """事务成功后调用：更新合格池，并推进软删除的两阶段生命周期。"""
-    m = json.loads(Path(map_path).read_text(encoding="utf-8"))
-    qualified = {}
-    for r in m.get("results", []):
-        if r.get("qualified"):
-            fp = r.get("fingerprint")
-            if not fp:
-                raise SystemExit("探测结果缺少实体指纹，拒绝按名字更新节点池")
-            locs = [s.get("loc") for s in r.get("samples", []) if s and s.get("loc")]
-            colos = [s.get("colo") for s in r.get("samples", []) if s and s.get("colo")]
-            qualified[str(r["name"])] = {
-                "fingerprint": fp,
-                "loc": locs[0] if locs else None,
-                "colo": colos[0] if colos else None,
-            }
-    if not qualified:
-        raise SystemExit("没有合格节点，拒绝清空节点池")
+def select_verified(plan, results):
+    """先保留本批通过节点，再按延迟补缺；无延迟读数的可用节点排最后。"""
+    current = plan["subscription_fingerprints"]
+    history = set(plan["history_fingerprints"])
+    preferred = set(plan["preferred_fingerprints"])
+    passed = {r["fingerprint"]: r for r in results if r.get("qualified")}
+    current_verified = [fp for fp in current if fp in passed]
+    current_verified.sort(key=lambda fp: fp not in preferred)
+    selected = current_verified[:plan["target"]]
+    current_set = set(current)
+    available = [fp for fp in passed if fp in history and fp not in current_set]
+    available.sort(key=lambda fp: (
+        fp not in preferred, passed[fp].get("delay_ms") or float("inf"), fp))
+    fills = available[:max(0, plan["target"] - len(selected))]
+    return selected, fills
 
-    proxies = yaml_proxies(config_path)
+
+def evolve_pool(pool, report, source_proxies, display_proxies):
+    """保存所有新达标节点，更新实测历史记录，累计可信失败。"""
+    existing = pool_entries(pool)
+    excluded = set(pool.get("excluded_fingerprints", []))
+    current = set(report["subscription_fingerprints"])
+    results = {r["fingerprint"]: r for r in report["results"]}
+    # 新订阅超过 75% 未通过时按整体异常处理。未探到的节点也不记失败。
+    current_good = sum(bool(results.get(fp, {}).get("qualified")) for fp in current)
+    count_failures = current_good > 0 and current_good * 4 >= len(current)
+    source = {fingerprint(p): p for p in source_proxies}
+    display = {fingerprint(p): p for p in display_proxies}
     now = time.time()
-    nodes, seen = [], set()
-    qualified_proxies = []
-    for proxy in proxies:
-        name = str(proxy.get("name"))
-        if name not in qualified:
+    removed = 0
+    for fp, result in results.items():
+        if fp in excluded or fp not in source:
             continue
-        fp = fingerprint(proxy)
-        verified = qualified[name]
-        if fp != verified["fingerprint"]:
-            raise SystemExit("合格节点实体指纹已变化，拒绝按名字写入节点池: " + name)
-        if fp in seen:
+        entry = existing.get(fp)
+        delay = result.get("delay_ms")
+        fast = type(delay) is int and 0 < delay <= POOL_DELAY_LIMIT
+        if result.get("qualified") and (entry or (fp in current and fast)):
+            proxy = dict(display.get(fp) or (entry or {}).get("proxy") or source[fp])
+            existing[fp] = {
+                "name": proxy["name"], "proxy": proxy, "fingerprint": fp,
+                "loc": result.get("loc"), "colo": next(iter(result.get("colos") or []), None),
+                "delay_ms": delay, "last_verified_at": now, "verified_at_text": now_iso(),
+                "consecutive_failures": 0,
+            }
             continue
-        seen.add(fp)
-        qualified_proxies.append(proxy)
-        loc, colo = verified["loc"], verified["colo"]
-        nodes.append({
-            "name": name,
-            "fingerprint": fp[:16],
-            "proxy": proxy,
-            "last_verified_at": now,
-            "verified_at_text": now_iso(),
-            "loc": loc,
-            "colo": colo,
-        })
-    if not nodes:
-        raise SystemExit("最终配置里找不到任何合格节点，节点池未改动")
+        reason = result.get("rejected_reason") or ""
+        failed_retest = (reason.endswith(("_unreachable", "_chain_unverified"))
+                         or result.get("drifty"))
+        if entry and count_failures and failed_retest:
+            failures = entry.get("consecutive_failures", 0) + 1
+            if failures >= POOL_FAILURE_LIMIT:
+                del existing[fp]
+                removed += 1
+            else:
+                existing[fp] = {**entry, "consecutive_failures": failures}
 
+    return {"updated_at": now_iso(), "nodes": list(existing.values()),
+            "excluded_fingerprints": sorted(excluded)}, removed, count_failures
+
+
+def update_pool(config_path, map_path, source_path):
+    """在热重载及出口验证成功后，与现有软删除状态一同提交。"""
+    report = json.loads(Path(map_path).read_text(encoding="utf-8"))
+    proxies = yaml_proxies(config_path)
+    selected = set(report["selected_fingerprints"])
+    qualified_proxies = [p for p in proxies if fingerprint(p) in selected]
+    if not qualified_proxies:
+        raise RuntimeError("最终配置里找不到任何实测合格节点")
     pool_before = load_pool()
+    data, removed, count_failures = evolve_pool(
+        pool_before, report, yaml_proxies(source_path), proxies)
     pool_backup = POOL.read_bytes() if POOL.exists() else None
     state_backup = PRUNED.read_bytes() if PRUNED.exists() else None
     js_backup = JS.read_bytes()
     try:
-        retained, state, new_js_text, lifecycle = update_pruned_lifecycle(
-            qualified_proxies, pool_before, now=now)
+        state, new_js_text, lifecycle = update_pruned_lifecycle(qualified_proxies)
         validate_js_text(new_js_text)
-        for entry in retained:
-            proxy = entry.get("proxy") or {}
-            fp = fingerprint(proxy)
-            if fp in seen:
-                continue
-            seen.add(fp)
-            nodes.append(entry)
-        data = {"updated_at": now_iso(), "limit": POOL_LIMIT,
-                "ttl_seconds": POOL_TTL, "source": str(Path(map_path).name),
-                "lifecycle": {
-                    "soft_deleted_entity_retention_days": PURGE_AFTER_DAYS,
-                    "minimum_successful_maintenances": PURGE_AFTER_MAINTENANCES,
-                    "tombstone_absent_days": TOMBSTONE_ABSENT_DAYS,
-                },
-                "nodes": nodes}
         save_pool(data)
         save_json(PRUNED, state)
         tmp_js = JS.with_suffix(JS.suffix + ".tmp")
@@ -644,14 +515,60 @@ def update_pool(config_path, map_path):
         JS.write_bytes(js_backup)
         raise
 
-    print("节点池已更新: %d 个本轮合格 + %d 个软删除待重测 = %d 个实体 -> %s" %
-          (len(qualified_proxies), len(retained), len(nodes), POOL))
-    print("软删除生命周期: 恢复 %(restored)d | 物理淘汰 %(pool_purged)d | "
-          "墓碑退出 %(tombstones_purged)d | 留待重测 %(retained_for_retest)d" % lifecycle)
-    for n in nodes:
-        print("  %-20s %-4s %s:%s" % (n["name"], n.get("loc") or "?",
-                                      n["proxy"].get("server"), n["proxy"].get("port")))
+    print(f"历史池 {len(data['nodes'])} 个，连续失败淘汰 {removed} 个"
+          + ("" if count_failures else "，本轮订阅整体异常，暂停累计失败"))
+    print("软删除生命周期：恢复 %(restored)d | 旧实体到期 %(pool_purged)d | "
+          "墓碑退出 %(tombstones_purged)d" % lifecycle)
     return data
+
+
+def remove_pool_entry(identifier, allow=False):
+    """按指纹前缀或精确名称删除，同时持久记录该链路的排除状态。"""
+    with LOCK.open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError("本轮维护正在执行，结束后可更新历史池排除项") from exc
+        pool = load_pool()
+        excluded = set(pool.get("excluded_fingerprints", []))
+        if allow:
+            matches = [fp for fp in excluded if len(identifier) >= 8 and fp.startswith(identifier)]
+            if len(matches) != 1:
+                raise RuntimeError("请从「历史池」列表指定唯一的排除指纹")
+            fp = matches[0]
+            pool["excluded_fingerprints"] = sorted(excluded - {fp})
+            pool["updated_at"] = now_iso()
+            save_pool(pool)
+            print(f"已解除 {fp[:16]} 的排除。再次达到入库条件后可重新收录。")
+            return
+        entries = pool_entries(pool)
+        matches = [fp for fp, entry in entries.items()
+                   if (len(identifier) >= 8 and fp.startswith(identifier)) or entry["name"] == identifier]
+        if len(matches) != 1:
+            raise RuntimeError("请从「历史池」列表指定唯一的节点指纹")
+        fp = matches[0]
+        pool["nodes"] = [entry for key, entry in entries.items() if key != fp]
+        pool["excluded_fingerprints"] = sorted(excluded | {fp})
+        pool["updated_at"] = now_iso()
+        # 当前订阅本身仍可使用此节点。仅移除作为历史补位注入的缓存。
+        current = {fingerprint(p) for p in yaml_proxies(REMOTE)}
+        if JS.is_file() and fp not in current:
+            script = JS.read_text(encoding="utf-8")
+            pattern = r"(/\* BEGIN AUTO POOL PROXIES \*/\s*var POOL_PROXIES = )(.*?)(;\s*/\* END AUTO POOL PROXIES \*/)"
+            def rewrite(match):
+                retained = [p for p in json.loads(match[2]) if fingerprint(p) != fp]
+                return match[1] + json.dumps(retained, ensure_ascii=False, indent=2) + match[3]
+            updated, count = re.subn(pattern, rewrite, script, count=1, flags=re.S)
+            if count != 1:
+                raise RuntimeError("无法定位增强脚本的历史补位区块")
+            validate_js_text(updated)
+            temporary = JS.with_suffix(".js.pool-new")
+            temporary.write_text(updated, encoding="utf-8")
+            save_pool(pool)
+            temporary.replace(JS)
+        else:
+            save_pool(pool)
+        print(f"已移除并排除历史节点 {fp[:16]}。运行配置会在下次维护时刷新。")
 
 
 def main():
@@ -665,7 +582,12 @@ def main():
     u = sub.add_parser("update-pool")
     u.add_argument("--config", required=True)
     u.add_argument("--map", required=True)
+    u.add_argument("--source-config", required=True)
     sub.add_parser("status")
+    remove = sub.add_parser("remove")
+    remove.add_argument("node")
+    allow = sub.add_parser("allow")
+    allow.add_argument("node")
     args = parser.parse_args()
 
     if args.cmd == "plan":
@@ -673,30 +595,25 @@ def main():
                 if args.keep_names else [])
         plan = build_plan(args.runtime, args.subscription, keep_names=keep)
         Path(args.out).write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
-        s = plan["stats"]
-        print("合并计划: 保留旧可用实体 %d（含手动选中 %s） + 新订阅新增 %d -> 共 %d 个实体" % (
-            s["kept_old_total"], s["keep_names"] or "无", len(s["new_nodes"]),
-            s["merged_total"]))
-        print("  同指纹复用旧实体: %d | 同名不同实体改名: %s" % (
-            s["reused_by_fingerprint"], s["renamed"] or "无"))
-        print("  容量硬顶 %d | 本版订阅 %d 全收（超限按订阅顺序保留）| 历史池额度 活跃 %d + 隔离 %d" % (
-            s["max_total_proxies"], s["subscription_proxies"],
-            s["pool_budget"]["active"], s["pool_budget"]["quarantine"]))
-        print("  最终实体 %d（裁剪丢弃 %d，其中订阅节点 %d）" % (
-            s["merged_total"], s["capped_dropped"], s["subscription_dropped"]))
-        print("  已写入:", args.out)
+        print(f"隔离候选 {len(plan['proxies'])} 个，正式配置目标 {plan['target']} 个")
     elif args.cmd == "update-pool":
-        update_pool(args.config, args.map)
+        update_pool(args.config, args.map, args.source_config)
+    elif args.cmd in {"remove", "allow"}:
+        remove_pool_entry(args.node, allow=args.cmd == "allow")
     else:
         pool = load_pool()
-        print(json.dumps({"path": str(POOL), "updated_at": pool.get("updated_at"),
-                          "count": len(pool.get("nodes", []))}, ensure_ascii=False, indent=2))
-        for n in live_pool_nodes(pool):
-            print("  %-20s %-4s %s:%s  %s" % (
-                n["name"], n.get("loc") or "?", n["proxy"].get("server"),
-                n["proxy"].get("port"), n.get("verified_at_text")))
-        print("  指纹字段不含 name；同名不同实体会分别保留")
+        entries = pool_entries(pool)
+        print(f"本机历史池 {len(entries)} 个，手动排除 {len(pool.get('excluded_fingerprints', []))} 个")
+        for fp, entry in entries.items():
+            delay = entry.get("delay_ms")
+            latency = f"{delay} ms" if delay else "待测延迟"
+            print(f"  {fp[:16]}  {entry['name']}  {latency}  连续失败 {entry.get('consecutive_failures', 0)}")
+        for fp in pool.get("excluded_fingerprints", []):
+            print(f"  {fp[:16]}  已排除")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise SystemExit(str(exc))

@@ -7,7 +7,7 @@
   3. 用现有运行配置为骨架 + 新订阅的节点/组/规则，生成候选配置并做内核校验；
   4. 在独立端口 17898 的隔离 mihomo 实例里加载候选配置，滚动探测真实出口国家；
      此时 clash-verge.yaml 与用户正在使用的链路完全没有变化；
-  5. 只有出现严格合格的美国节点，才停止隔离实例、生成最终配置并一次性切换；
+  5. 只要出现任意国家的合格节点，才停止隔离实例、生成最终配置并一次性切换；
   6. 任何环节失败都保留原配置，回滚已下载的新订阅。
 
 「🚦 智能出口」保证美国节点全挂时自动落到其他可用节点，不会断网；
@@ -29,12 +29,13 @@ import time
 import urllib.parse
 from pathlib import Path
 
+from clash_guard_profile import active_profile
+
 W = Path(__file__).resolve().parent
 D = Path.home() / "Library/Application Support/io.github.clash-verge-rev.clash-verge-rev"
 PROFILES = D / "profiles.yaml"
-REMOTE = D / "profiles/YOUR_PROFILE_UID.yaml"
 RUNTIME = D / "clash-verge.yaml"
-JS = D / "profiles/spuLGeytsVh4.js"
+REMOTE, JS, SUBSCRIPTION_URL = active_profile()
 COUNTRIES = W / "country-groups.json"
 NODE_ID = W / "node-identity.py"
 POOL = W / "node-pool.json"
@@ -46,14 +47,14 @@ MIHOMO = "/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo"
 LOCK = W / ".safe-country-update.lock"
 STATE = W / ".subscription-trigger-state.json"
 SELECTORS = ["🚀 节点选择", "🐟 漏网之鱼", "☁️ CloudFlareCDN"]
-US_GROUP = "🇺🇸 美国优选"
 SMART_GROUP = "🚦 智能出口"
 
-MERGED = Path("/tmp/clash-subscription-merged.yaml")
-MERGE_PLAN = Path("/tmp/clash-node-merge-plan.json")
-KEEP_SELECTION = Path("/tmp/clash-keep-selection.json")
-CANDIDATE = Path("/tmp/clash-subscription-candidate.yaml")
-INSTANCE = Path("/tmp/clash-probe-instance.yaml")
+STAGING = W / "state/maintenance"
+MERGED = STAGING / "clash-subscription-merged.yaml"
+MERGE_PLAN = STAGING / "clash-node-merge-plan.json"
+KEEP_SELECTION = STAGING / "clash-keep-selection.json"
+CANDIDATE = STAGING / "clash-subscription-candidate.yaml"
+INSTANCE = STAGING / "clash-probe-instance.yaml"
 PROBE_SOCK = Path("/tmp/wb-clash-probe.sock")
 PROBE_PORT = 17898
 PROXY_FOR_PROBE = f"http://127.0.0.1:{PROBE_PORT}"
@@ -121,10 +122,13 @@ BACKUP_DIR = D / "backup-safe-current"
 
 def backup():
     """保存事务开始前的全部生产文件快照，返回可交给 restore() 的目录。"""
-    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    BACKUP_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    BACKUP_DIR.chmod(0o700)
     for path in [RUNTIME, PROFILES, REMOTE, JS, COUNTRIES, POOL, PRUNED]:
         if path.exists():
             shutil.copy2(path, BACKUP_DIR / path.name)
+        else:
+            (BACKUP_DIR / path.name).unlink(missing_ok=True)
     return BACKUP_DIR
 
 
@@ -160,6 +164,8 @@ def restore(directory):
         source = directory / name
         if source.exists():
             shutil.copy2(source, target)
+        else:
+            target.unlink(missing_ok=True)
     try:
         reload_runtime()
         return True
@@ -211,7 +217,7 @@ def run_probe_with_watchdog(before, runtime_at_start, interval=5):
     尽早结束可避免白跑剩余轮次；终止整个进程组，防止残留 curl 子进程。
     """
     proc = subprocess.Popen(
-        [sys.executable, str(PROBE)], stdout=subprocess.PIPE,
+        [sys.executable, str(PROBE), "--plan", str(MERGE_PLAN)], stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT, text=True, start_new_session=True)
 
     def drain():
@@ -280,23 +286,35 @@ def current_selection_nodes():
     return names
 
 
-def verify_us(samples=5):
-    """校验美国组与智能出口可用，并报告真实出口；不覆盖用户手动选择。"""
+def verify_country_groups(previous_choices, samples=5):
+    """校验热重载后的国家测速组，恢复仍可选的手动入口。"""
     proxies = api("GET", "/proxies")["proxies"]
-    group = proxies.get(US_GROUP) or {}
-    members = group.get("all") or []
-    if not members or any(member not in proxies for member in members):
-        raise RuntimeError("美国组为空或成员不存在")
-    if SMART_GROUP not in proxies:
-        raise RuntimeError("智能出口组不存在")
-    valid = set(proxies)
+    country_data = json.loads((W / "country-groups.json").read_text(encoding="utf-8"))
+    countries = {}
+    for spec in country_data["groups"]:
+        name = spec["name"]
+        group = proxies.get(name)
+        if not group:
+            continue
+        members = group.get("all") or []
+        if (group.get("type") != "URLTest" or not members
+                or any(member not in proxies for member in members)):
+            raise RuntimeError("国家测速组无效: " + name)
+        countries[name] = len(members)
+    if not countries or SMART_GROUP not in proxies:
+        raise RuntimeError("国家测速组或智能出口未加载")
+
     selections = {}
     for selector in SELECTORS:
-        now = (proxies.get(selector) or {}).get("now")
-        if now not in valid:
-            set_selector(selector, SMART_GROUP)
-            now = SMART_GROUP
-        selections[selector] = now
+        entry = proxies.get(selector) or {}
+        choices = entry.get("all") or []
+        if SMART_GROUP not in choices:
+            raise RuntimeError("入口缺少智能出口: " + selector)
+        previous = previous_choices.get(selector)
+        target = previous if previous in choices else SMART_GROUP
+        if entry.get("now") != target:
+            set_selector(selector, target)
+        selections[selector] = target
     values = []
     for _ in range(samples):
         url = "https://www.cloudflare.com/cdn-cgi/trace?t=" + str(time.time_ns())
@@ -305,7 +323,7 @@ def verify_us(samples=5):
                                 capture_output=True, text=True)
         trace = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
         values.append((trace.get("loc"), trace.get("colo")))
-    return members, values, selections
+    return countries, values, selections
 
 
 def mark_state(success=False, verified_hash=None):
@@ -328,15 +346,9 @@ def mark_state(success=False, verified_hash=None):
 
 
 def update_remote_subscription():
-    text = PROFILES.read_text(encoding="utf-8")
-    # 不能用 (.+)$：在 (?s) DOTALL 下会贪婪吞掉 url 行之后的
-    # selected: / option: 等整段 YAML，导致 curl 报 "Malformed input to a URL"。
-    match = re.search(r"(?ms)^- uid: YOUR_PROFILE_UID\n.*?^  url:\s*(\S+)", text)
-    if not match:
-        raise RuntimeError("profiles.yaml 中找不到 上游订阅 订阅 URL")
-    url = match.group(1).strip().strip("\"'")
-    if not url.startswith(("http://", "https://")) or any(c.isspace() for c in url):
-        raise RuntimeError("profiles.yaml 中的订阅 URL 不合法: " + repr(url[:120]))
+    url = SUBSCRIPTION_URL
+    if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+        raise RuntimeError("订阅没有有效的 HTTP(S) 地址")
     temp = REMOTE.with_suffix(".yaml.candidate")
     # 直连下载：Clash Verge 客户端也是直连更新订阅，保持同一批次类型
     result = subprocess.run([
@@ -373,6 +385,7 @@ def build_candidate():
     保留原名（用户手动选中的名字不会指向另一个实体），新订阅里同指纹的复用
     旧实体，同名不同实体的改别名，全部一起进入隔离实例重新验证。
     """
+    STAGING.mkdir(mode=0o700, parents=True, exist_ok=True)
     KEEP_SELECTION.write_text(
         json.dumps(current_selection_nodes(), ensure_ascii=False), encoding="utf-8")
     sh([sys.executable, str(NODE_ID), "plan",
@@ -380,7 +393,8 @@ def build_candidate():
         "--keep-names", str(KEEP_SELECTION), "--out", str(MERGE_PLAN)])
     sh(["ruby", "-e", RUBY_MERGE, str(RUNTIME), str(REMOTE),
         str(MERGE_PLAN), str(MERGED)])
-    sh(["ruby", str(APPLY), str(MERGED), str(CANDIDATE)])
+    subprocess.run(["ruby", str(APPLY), str(MERGED), str(CANDIDATE)], check=True,
+                   env={**os.environ, "CLASH_GUARD_PROBE": "1"})
     check = sh([MIHOMO, "-t", "-f", str(CANDIDATE), "-d", str(D)],
                check=False, capture=True)
     output = (check.stdout or "") + (check.stderr or "")
@@ -541,17 +555,17 @@ def main():
                             file_hash(REMOTE), file_hash(RUNTIME))
                 if args.source == "manual" and before == "":
                     raise RuntimeError("远程订阅文件不存在")
-                if args.source in ("schedule", "manual") or args.subscription_already_updated:
-                    candidate = build_candidate()
-                    probe_proc = start_probe_instance(candidate)
+                candidate = build_candidate()
+                probe_proc = start_probe_instance(candidate)
 
                 run_probe_with_watchdog(before, runtime_at_start)
                 result = json.loads((W / "node-country-map.json").read_text(encoding="utf-8"))
-                us = next((g for g in result.get("groups", []) if g.get("loc") == "US"), None)
-                if not us or not us.get("nodes"):
-                    raise RuntimeError("没有滚动三轮全部合格的美国节点")
+                groups = {g["group"]: len(g["nodes"]) for g in result.get("groups", [])
+                          if g.get("nodes")}
+                if not groups:
+                    raise RuntimeError("没有合格的国家组节点")
                 if args.dry_run:
-                    print("DRY RUN：美国候选", us["nodes"])
+                    print("DRY RUN：国家组候选", groups)
                     # 演练不得消费订阅事件或留下新 REMOTE/JS/国家组状态。
                     stop_probe_instance(probe_proc)
                     probe_proc = None
@@ -577,9 +591,11 @@ def main():
                     cmd += ["--from", str(candidate)]
                 refresh_env = os.environ.copy()
                 refresh_env["CLASH_REFRESH_PARENT_LOCK_HELD"] = "1"
+                previous_choices = {name: (item or {}).get("now")
+                                    for name, item in api("GET", "/proxies")["proxies"].items()
+                                    if name in SELECTORS}
                 subprocess.run(cmd, check=True, text=True, env=refresh_env)
-                members, traces, selections = verify_us(5)
-                us_hits = sum(1 for loc, _ in traces if loc == "US")
+                countries, traces, selections = verify_country_groups(previous_choices)
                 valid_samples = sum(1 for loc, _ in traces if loc)
                 # 代理端口未就绪 / 本机网络抖动时 5 次采样可能全是空结果。
                 # 这时即便用户有手动选择（strict=False），也不能把「完全没验证」
@@ -587,22 +603,20 @@ def main():
                 if valid_samples < 3:
                     raise RuntimeError("提交后出口采样仅 %d/%d 有效，回滚" %
                                        (valid_samples, len(traces)))
-                strict = all(n in (SMART_GROUP, US_GROUP) for n in selections.values())
-                if strict and us_hits == 0:
-                    raise RuntimeError("默认链路连续全部采样均非美国出口，回滚")
                 # 节点池和软删除生命周期也是事务提交的一部分；全部成功后才能记录成功时间。
                 pool_result = subprocess.run(
                     [sys.executable, str(NODE_ID), "update-pool",
-                     "--config", str(RUNTIME), "--map", str(W / "node-country-map.json")],
+                     "--config", str(RUNTIME), "--map", str(W / "node-country-map.json"),
+                     "--source-config", str(candidate)],
                     capture_output=True, text=True)
                 if pool_result.returncode != 0:
                     detail = ((pool_result.stdout or "") + (pool_result.stderr or "")).strip()
                     raise RuntimeError("节点池/软删除生命周期更新失败，整笔维护回滚: " + detail[-1200:])
                 print(pool_result.stdout.strip())
                 mark_state(success=True, verified_hash=before)
-                print("提交成功，美国组:", members)
+                print("提交成功，国家测速组:", countries)
                 print("入口选择(尊重手动):", selections)
-                print(f"出口采样: {traces} | 美国命中 {us_hits}/{len(traces)}")
+                print(f"出口采样: {traces}")
                 return 0
             finally:
                 stop_probe_instance(probe_proc)

@@ -5,7 +5,7 @@
 # 注册/注销时被调起。真正干活的是 background-launchers 里的入口脚本 + worker。
 # 但后台项的「户口」挂在这个 app bundle 上，删掉它登录项就失效了。
 #
-# 用法：先 ./configure.sh（可选），再 ./build-registrar-app.sh
+# 安装入口：/usr/bin/python3 -B install.py
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -15,32 +15,57 @@ PLIST="$CONTENTS/Library/LaunchAgents/com.clashguard.agent.plist"
 TEMPLATE="templates/com.clashguard.agent.plist.example"
 LAUNCHER="$HOME/.local/share/background-launchers/Clash守护定时"
 
-command -v swiftc >/dev/null 2>&1 || {
-  echo "缺少 swiftc，请先安装 Xcode Command Line Tools: xcode-select --install" >&2
-  exit 1
-}
-[[ -f "$TEMPLATE" ]] || { echo "缺少 $TEMPLATE" >&2; exit 1; }
+SUBSCRIPTION=$(/usr/bin/python3 -B clash_guard_profile.py --subscription)
+STAGED=$(mktemp -d)
+trap 'rm -rf "$STAGED"' EXIT
 
-PROFILES="$HOME/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/profiles.yaml"
-[[ -f "$PROFILES" ]] || { echo "找不到 $PROFILES" >&2; exit 1; }
-PROFILE_UID=$(awk '/^current:/{print $2; exit}' "$PROFILES")
-[[ -n "$PROFILE_UID" ]] || { echo "profiles.yaml 中没有 current 条目" >&2; exit 1; }
+/usr/bin/python3 - "$TEMPLATE" "$STAGED/agent.plist" "$HOME" "$SUBSCRIPTION" <<'PYPLIST'
+import plistlib, sys
+from pathlib import Path
+source, target, home, watch = sys.argv[1:]
+data = plistlib.loads(Path(source).read_bytes())
+data["WatchPaths"] = [watch]
+data["ProgramArguments"][0] = data["ProgramArguments"][0].replace("__HOME__", home)
+for key in ("StandardOutPath", "StandardErrorPath"):
+    data[key] = data[key].replace("__HOME__", home)
+Path(target).write_bytes(plistlib.dumps(data))
+PYPLIST
 
-mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Library/LaunchAgents" \
-         "$(dirname "$LAUNCHER")" "$HOME/.local/share/clash-guard-state"
-
+mkdir -p "$(dirname "$LAUNCHER")" "$HOME/.local/share/clash-guard-state"
 # launchd 实际执行的入口（plist 的 ProgramArguments 指向这里）
-cat > "$LAUNCHER" <<EOF
+cat > "$STAGED/launcher" <<'EOF'
 #!/bin/bash
-exec "/usr/bin/python3" "$HOME/.local/share/clash-guard/clash-guard-worker.py" "\$@"
+exec /usr/bin/python3 -B "$HOME/.local/share/clash-guard/clash-guard-worker.py" "$@"
 EOF
-chmod +x "$LAUNCHER"
+install -m 755 "$STAGED/launcher" "$LAUNCHER"
 
-echo "编译 registrar ..."
-swiftc clash-guard-registrar.swift -o "$CONTENTS/MacOS/registrar"
-
-echo "生成 Info.plist ..."
-/usr/bin/python3 - "$CONTENTS/Info.plist" <<'PY'
+REG="$CONTENTS/MacOS/registrar"
+if [[ -x "$REG" && -f "$PLIST" ]] && codesign --verify "$APP" &&
+   /usr/bin/python3 -c 'import plistlib, sys; a, b = (plistlib.load(open(p, "rb")) for p in sys.argv[1:]); sys.exit(a != b)' "$PLIST" "$STAGED/agent.plist"; then
+  STATUS=$("$REG" status)
+  if [[ "$STATUS" == *'enabled(1)'* ]]; then
+    echo "后台项已启用"
+    exit 0
+  fi
+  if [[ "$STATUS" == *'requiresApproval(2)'* ]]; then
+    echo "请在「系统设置 → 通用 → 登录项与扩展」中启用 Clash 守护定时" >&2
+    exit 1
+  fi
+else
+  command -v swiftc >/dev/null 2>&1 || {
+    echo "缺少 swiftc，请先安装 Xcode Command Line Tools: xcode-select --install" >&2
+    exit 1
+  }
+  echo "编译 registrar ..."
+  swiftc clash-guard-registrar.swift -o "$STAGED/registrar"
+  if [[ -x "$REG" ]] && "$REG" status 2>/dev/null | grep -Fq 'enabled(1)'; then
+    "$REG" unregister
+  fi
+  mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Library/LaunchAgents"
+  install -m 755 "$STAGED/registrar" "$REG"
+  cp "$STAGED/agent.plist" "$PLIST"
+  echo "生成 Info.plist ..."
+  /usr/bin/python3 - "$CONTENTS/Info.plist" <<'PY'
 import plistlib, sys
 from pathlib import Path
 info = {
@@ -57,30 +82,13 @@ info = {
 Path(sys.argv[1]).write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_XML, sort_keys=False))
 PY
 
-echo "生成 LaunchAgent plist（绑定 profile UID: $PROFILE_UID）..."
-/usr/bin/python3 - "$TEMPLATE" "$PLIST" "$HOME" "$PROFILE_UID" <<'PY'
-import sys
-from pathlib import Path
-src, dst, home, uid = sys.argv[1:]
-text = Path(src).read_text(encoding="utf-8")
-text = text.replace("__HOME__", home).replace("YOUR_PROFILE_UID", uid)
-Path(dst).write_text(text, encoding="utf-8")
-PY
-
-# 关键：CodeResources 会记录 bundle 内 plist 的 hash。改过 plist 必须重签名，
-# 否则 codesign -vv 报 sealed resource invalid，SMAppService 可能拒绝注册。
-echo "ad-hoc 签名 ..."
-codesign -f -s - --identifier com.clashguard.agent "$APP"
-codesign -vv "$APP"
-
-REG="$CONTENTS/MacOS/registrar"
-if "$REG" status 2>/dev/null | grep -q 'enabled'; then
-  echo "后台项已注册，先注销再重新注册 ..."
-  "$REG" unregister || true
+  codesign -f -s - --identifier com.clashguard.agent "$APP"
+  codesign --verify --verbose=2 "$APP"
 fi
-"$REG" register
 
-echo
-echo "完成。核对实际生效的间隔："
-echo "  launchctl print gui/\$(id -u)/com.clashguard.agent | grep 'run interval'"
-echo "  $HOME/.local/share/clash-guard/clash-guard-ctl.sh 状态"
+"$REG" register
+STATUS=$("$REG" status)
+if [[ "$STATUS" != *'enabled(1)'* ]]; then
+  echo "$STATUS。请在「系统设置 → 通用 → 登录项与扩展」中检查 Clash 守护定时" >&2
+  exit 1
+fi

@@ -5,7 +5,7 @@
 
 为什么需要它：`node --check` 只能查语法。像 `NODE_LABELS` 未定义这类问题
 语法完全合法，只有真正执行 `main()` 才会抛 ReferenceError，进而让 Clash Verge
-回退订阅原生配置、自建策略组全部消失（2026-11-13 事故）。本脚本用 node vm
+回退订阅原生配置。本脚本用 node vm
 真实执行一次 `main()`，断言注入变量齐全、结果可序列化、智能出口组存在。
 
 退出码 0 = 健康；非 0 = 不健康，应停止维护事务并排查。
@@ -172,7 +172,7 @@ def main():
         return 0
     except Exception as exc:
         print("自检失败: %s" % exc, file=sys.stderr)
-        print("  请勿继续维护事务；对照 CHANGELOG 的故障记录排查。", file=sys.stderr)
+        print("  请检查当前订阅绑定的增强脚本，修复后再运行维护。", file=sys.stderr)
         return 1
 
 

@@ -4,7 +4,7 @@
 
 [下载 Windows x64 安装包](https://github.com/gaodianjun/clash-guard/raw/refs/heads/main/installers/ClashGuard-Windows.exe) · [下载 macOS 通用安装包](https://github.com/gaodianjun/clash-guard/raw/refs/heads/main/installers/ClashGuard-macOS.dmg) · [SHA-256 校验清单](installers/SHA256SUMS.txt)
 
-当前仓库版本：**2.0.1**。发行模板不带订阅、节点或历史池；这些数据在安装后的本地维护过程中产生。安装包与本次源码一同保存在 `installers/`。原生包不下载、不打包 Python、Ruby 或 Node.js，用户无需安装 Go 或 Swift；更新订阅和实测出口仍要联网。旧实现可在 Git 历史中查阅。macOS 已完成真实订阅维护验证，Windows x64 尚待真机端到端验收。
+当前仓库版本：**2.1.0**。发行模板不带订阅、节点或历史池；这些数据在安装后的本地维护过程中产生。安装包与本次源码一同保存在 `installers/`。原生包不下载、不打包 Python、Ruby 或 Node.js，用户无需安装 Go 或 Swift；更新订阅和实测出口仍要联网。旧实现可在 Git 历史中查阅。macOS 已完成真实订阅维护验证，Windows x64 尚待真机端到端验收。
 
 ## 安装和备份
 
@@ -13,6 +13,12 @@
 3. **Windows x64**：先在 Clash Verge Rev 开启带密钥的本地控制器（如 `127.0.0.1:9097`），保持内核运行，再打开 EXE。仅为当前用户注册计划任务，不需要 WinGet。
 4. 向导默认把旧分组规则与即将替换的文件备份到 `~/.local/share/clash-guard-state/install-backup-*`，也可以选择其他私有文件夹。每次安装单独备份，不覆盖旧备份；这不是整份订阅备份。
 5. 使用同一版本的 SHA256SUMS.txt 核对下载。未作 Apple Developer ID 公证或 Windows Authenticode 签名；不要关闭系统安全保护来安装。
+
+## 卸载守护（2.1.0 起）
+
+- macOS：在访达选择「前往 → 个人」，打开「应用程序」里的 **卸载 Clash Guard.app**。Windows：在开始菜单搜索 **卸载 Clash Guard**，也可从「设置 → 应用 → 已安装的应用」卸载。仅需当前用户权限。
+- 默认保留历史节点池，重装可以继续使用；若确认删除，将移除当前历史节点池、地区快照和淘汰记录。不会删除 Clash Verge Rev、订阅、用户自选备份或备份里的历史副本；已写入客户端的运行配置在重新加载后更新。不是全盘隐私擦除。
+- 正在维护时卸载会停止并提示重试，不会强杀主代理内核。卸载仅清理该用户标准安装目录中的已知文件。未修改过的托管脚本恢复为原脚本（从无原件的旧版本升级时恢复为空白透传脚本）；用户另行修改过的脚本保留。卸载完成后请在 Clash Verge Rev 重新加载配置。
 
 ## 何时工作
 

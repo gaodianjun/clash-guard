@@ -91,6 +91,15 @@ def build(platform, out):
                 run('xcrun', 'swiftc', '-target', target.name + '-apple-macosx13.0', '-O', PKG / 'GuardWorker.swift', '-o', target)
             run('lipo', '-create', *bins, '-output', worker)
             run('codesign', '--force', '--sign', '-', worker)
+            # Independent executable and core: uninstall works with the DMG ejected.
+            un = payload / '卸载 Clash Guard.app/Contents'
+            (un / 'MacOS').mkdir(parents=True); (un / 'Resources').mkdir()
+            for target in bins:
+                run('xcrun','swiftc','-target',target.name+'-apple-macosx13.0','-O',PKG/'Uninstall.swift','-o',target)
+            run('lipo','-create',*bins,'-output',un/'MacOS/Uninstall')
+            shutil.copy2(payload/'bin/guard-core',un/'Resources/guard-core')
+            (un/'Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier':'com.clashguard.uninstaller','CFBundleName':'卸载 Clash Guard','CFBundleExecutable':'Uninstall','CFBundlePackageType':'APPL','CFBundleVersion':'1','CFBundleShortVersionString':'2.1.0','LSMinimumSystemVersion':'13.0'}))
+            run('codesign','--force','--sign','-',un.parent)
             exe = app / 'Contents/MacOS/Setup'
             exe.parent.mkdir()
             for target in bins:
@@ -99,7 +108,7 @@ def build(platform, out):
             (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({
                 'CFBundleIdentifier': 'com.clashguard.installer', 'CFBundleName': '双击安装 Clash Guard',
                 'CFBundleExecutable': 'Setup', 'CFBundlePackageType': 'APPL', 'CFBundleVersion': '1',
-                'CFBundleShortVersionString': '2.0.1', 'LSMinimumSystemVersion': '13.0',
+                'CFBundleShortVersionString': '2.1.0', 'LSMinimumSystemVersion': '13.0',
                 'NSHighResolutionCapable': True}))
             run('codesign', '--force', '--sign', '-', app)
             run('codesign', '--verify', '--deep', '--strict', app)

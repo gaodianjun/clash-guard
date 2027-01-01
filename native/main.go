@@ -81,6 +81,16 @@ func prepare(orig, tmpl string) string {
 	return ""
 }
 func install(src string) {
+	func() {
+		// Test both locks before reading mutable inputs or creating a backup. Release
+		// before registering/kickstarting so the first worker can acquire them.
+		defer lock(join(st, "worker.lock"))()
+		defer lock(join(work, ".safe-country-update.lock"))()
+		installLocked(src)
+	}()
+	registerInstalled(src)
+}
+func installLocked(src string) {
 	a := active()
 	sub := yamlMap(a.sub)
 	if runtime.GOOS == "windows" && !mainCtrl().alive() {
@@ -102,10 +112,8 @@ func install(src string) {
 	backup = must(os.MkdirTemp(backup, "install-backup-"))
 	fmt.Println("本次备份文件夹：" + backup)
 	ck(os.MkdirAll(work, 0700))
-	func() {
-		defer lock(join(st, "worker.lock"))()
-		defer lock(join(work, ".safe-country-update.lock"))()
-		ch := []change{{join(work, winBinary()), read(join(src, "bin", winBinary())), 0755}, {a.js, []byte(script), 0600}, {join(work, "clash-guard-runtime.json"), jsonb(M{"subscription": a.sub, "engine": "native"}), 0600}}
+	{
+		ch := []change{{join(work, receiptName), installReceipt(a.js, orig, script), 0600}, {join(work, winBinary()), read(join(src, "bin", winBinary())), 0755}, {a.js, []byte(script), 0600}, {join(work, "clash-guard-runtime.json"), jsonb(M{"subscription": a.sub, "engine": "native"}), 0600}}
 		files := []string{"clash-guard-ctl.sh"}
 		if runtime.GOOS == "darwin" {
 			ch = append(ch, change{join(work, "guard-worker"), read(join(src, "bin/guard-worker")), 0755})
@@ -123,11 +131,13 @@ func install(src string) {
 			ch = append(ch, change{join(work, ".subscription-trigger-state.json"), jsonb(M{"hash": "needs-rebuild"}), 0600})
 		}
 		ck(commit(ch, backup, func() {}, func() {}))
-	}()
+	}
+}
+func registerInstalled(src string) {
 	if runtime.GOOS == "windows" {
 		winRegister(src)
 	} else {
-		cmd("/bin/bash", join(src, "build-registrar-app.sh"), a.sub)
+		cmd("/bin/bash", join(src, "build-registrar-app.sh"), txt(state(join(work, "clash-guard-runtime.json"))["subscription"]))
 		cmd("/bin/launchctl", "kickstart", fmt.Sprintf("gui/%d/com.clashguard.agent", os.Getuid()))
 	}
 	fmt.Println("安装完成。")
@@ -227,11 +237,20 @@ func run(args []string) {
 		fail("缺少操作")
 	}
 	switch args[0] {
+	case "uninstall":
+		if len(args) != 2 {
+			fail("必须选择节点池的处理方式")
+		}
+		uninstall(args[1])
 	case "install":
 		if len(args) != 2 {
 			fail("缺少安装源目录")
 		}
-		install(args[1])
+		if e := safe(func() { install(args[1]) }); errors.Is(e, errDeferred) {
+			panic(fmt.Errorf("守护正在维护节点，安装暂缓；没有替换文件，请稍后再试：%w", e))
+		} else {
+			ck(e)
+		}
 	case "subscription":
 		fmt.Println(active().sub)
 	case "selftest":

@@ -1,10 +1,10 @@
 Unicode true
 Name "Clash Guard"
-VIProductVersion "2.0.1.0"
+VIProductVersion "2.1.0.0"
 VIAddVersionKey "ProductName" "Clash Guard"
 VIAddVersionKey "FileDescription" "Clash Guard Setup"
-VIAddVersionKey "FileVersion" "2.0.1"
-VIAddVersionKey "ProductVersion" "2.0.1"
+VIAddVersionKey "FileVersion" "2.1.0"
+VIAddVersionKey "ProductVersion" "2.1.0"
 VIAddVersionKey "LegalCopyright" "MIT License"
 OutFile "ClashGuard-Windows.exe"
 RequestExecutionLevel user
@@ -92,5 +92,53 @@ Section
   SetErrorLevel 1
   Abort
 success:
+  SetShellVarContext current
+  SetOutPath "$LOCALAPPDATA\ClashGuard-Uninstall"
+  ClearErrors
+  WriteUninstaller "$LOCALAPPDATA\ClashGuard-Uninstall\Uninstall.exe"
+  CreateShortcut "$SMPROGRAMS\卸载 Clash Guard.lnk" "$LOCALAPPDATA\ClashGuard-Uninstall\Uninstall.exe"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClashGuard" "DisplayName" "Clash Guard 订阅守护"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClashGuard" "DisplayVersion" "2.1.0"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClashGuard" "UninstallString" '"$LOCALAPPDATA\ClashGuard-Uninstall\Uninstall.exe"'
+  IfErrors 0 +3
+  SetErrorLevel 1
+  Abort "卸载入口创建失败，请重新安装。"
   DetailPrint "Clash Guard deployed. Scheduled task: ClashGuard."
+SectionEnd
+
+Section "Uninstall"
+  SetShellVarContext current
+  IfSilent cancel_uninstall
+  MessageBox MB_YESNOCANCEL|MB_ICONQUESTION|MB_DEFBUTTON1 "要保留历史节点池吗？$\r$\n是：卸载并保留，重装可复用（推荐）。$\r$\n否：卸载并删除当前节点池。$\r$\n取消：不修改。原始订阅、Clash Verge Rev 和既有备份不会删除。" IDYES keep_pool IDNO confirm_purge
+  Goto cancel_uninstall
+confirm_purge:
+  MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "确定卸载并删除当前历史候选、地区快照和淘汰记录？此操作不能自动撤销。" IDYES purge_pool
+  Goto cancel_uninstall
+purge_pool:
+  StrCpy $0 "delete-pool"
+  Goto uninstall_now
+keep_pool:
+  StrCpy $0 "keep-pool"
+uninstall_now:
+  InitPluginsDir
+  SetOutPath "$PLUGINSDIR"
+  File "/oname=guard-uninstall-core.exe" "payload/bin/guard-core.exe"
+  nsExec::ExecToStack '"$PLUGINSDIR\guard-uninstall-core.exe" uninstall $0'
+  Pop $1
+  Pop $2
+  StrCmp $1 "0" un_ok
+  MessageBox MB_OK|MB_ICONSTOP "卸载未完成，请保留卸载入口并重试。$\r$\n$2"
+  SetErrorLevel 1
+  Abort
+un_ok:
+  Delete "$SMPROGRAMS\卸载 Clash Guard.lnk"
+  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClashGuard"
+  Delete "$LOCALAPPDATA\ClashGuard-Uninstall\Uninstall.exe"
+  RMDir "$LOCALAPPDATA\ClashGuard-Uninstall"
+  MessageBox MB_OK "$2"
+  Goto un_done
+cancel_uninstall:
+  SetErrorLevel 2
+  Abort
+un_done:
 SectionEnd

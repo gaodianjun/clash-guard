@@ -15,6 +15,15 @@ cp templates/com.clashguard.agent.plist.example "$stage/agent.plist"
 /usr/bin/plutil -replace StandardErrorPath -string "$state/guard.err.log" "$stage/agent.plist"
 printf '#!/bin/bash\nexec %q %q %q\n' "$work/guard-worker" "$sub" "$work/guard-core" > "$stage/launcher"
 install -m 755 "$stage/launcher" "$launcher.new"; mv -f "$launcher.new" "$launcher"
+# Install a separate, discoverable uninstaller before the already-registered fast path.
+un="$HOME/Applications/卸载 Clash Guard.app"; mkdir -p "$HOME/Applications"
+if [[ -e "$un" || -L "$un" ]]; then
+  [[ ! -L "$un" && $(/usr/bin/plutil -extract CFBundleIdentifier raw -o - "$un/Contents/Info.plist") == com.clashguard.uninstaller ]] || { echo '卸载应用名称已被占用，未覆盖。' >&2; exit 1; }
+fi
+/usr/bin/ditto '卸载 Clash Guard.app' "$stage/卸载 Clash Guard.app"
+/usr/bin/codesign --verify --deep --strict "$stage/卸载 Clash Guard.app"
+if [[ -d "$un" ]]; then mv "$un" "$stage/previous.app"; fi
+if ! mv "$stage/卸载 Clash Guard.app" "$un"; then [[ ! -d "$stage/previous.app" ]] || mv "$stage/previous.app" "$un"; exit 1; fi
 if [[ -x "$reg" && -f "$agent" ]] && cmp -s "$stage/agent.plist" "$agent" && codesign --verify "$app"; then
   status=$("$reg" status); case "$status" in *'enabled(1)'*) exit 0;; *'requiresApproval(2)'*) echo "$status" >&2; exit 1;; esac
 else

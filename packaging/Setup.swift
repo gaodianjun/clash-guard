@@ -31,6 +31,7 @@ func installProcess(backup: URL? = nil) throws -> (Process, FileHandle) {
 func diagnostic(_ text: String, _ code: Int32) -> String {
     let lines = text.components(separatedBy: .newlines)
     let stage = lines.last { $0.hasPrefix("[步骤] ") }.map { String($0.dropFirst(5)) } ?? "启动安装程序"
+    if code == 75 && text.contains("守护正在维护节点") { return "后台维护尚未结束，本次安装未开始，没有替换文件。\n\n如果刚才已经安装成功，请直接关闭本窗口，不需要再装。若是要升级，请等维护完成后再重试。无需更改订阅或后台权限。" }
     let rules: [(String, String)] = [
         ("requiresApproval(2)", "macOS 正在等待批准。请到「系统设置 → 通用 → 登录项（与扩展）」允许「Clash守护定时」，然后点「重试安装」。"),
         ("请先在 Clash Verge Rev 下载并选中订阅", "还没找到本机的订阅设置。打开 Clash Verge Rev，导入并选中一份远程订阅，等节点列表出现后再重试。"),
@@ -112,7 +113,7 @@ final class Wizard: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     func finish(_ ok:Bool, _ reason:String) { phase = ok ? 2 : 3; process = nil; bar.stopAnimation(nil); bar.isHidden = true
         title.stringValue = ok ? "安装完成" : "安装未完成"
-        body.stringValue = ok ? "后台守护已注册。订阅内容变化后会自动维护；每天 12:30 检查是否到期。现在可以关闭向导并推出磁盘映像。" : reason
+        body.stringValue = ok ? "后台守护已注册。「卸载 Clash Guard」已放在当前用户的「应用程序」中，可随时卸载守护并选择保留或删除节点池。现在可以关闭向导并推出磁盘映像。" : reason
         body.isSelectable = true
         choose.title = ok ? "打开备份位置" : "更改文件夹…"; choose.isEnabled = !ok || FileManager.default.fileExists(atPath: folder.path)
         secondary.title = "查看日志"; secondary.isEnabled = FileManager.default.fileExists(atPath: logURL.path); action.title = ok ? "关闭" : "重试安装"; action.isEnabled = true

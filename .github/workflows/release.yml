@@ -17,17 +17,26 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: native/go.mod
+          cache-dependency-path: native/go.sum
+      - name: Verify native core
+        run: go -C native test -mod=readonly ./...
       - name: Audit public checkout
         run: python -B audit-secrets.py --root .
       - name: Check Windows PowerShell and locate NSIS
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          foreach ($f in 'packaging/bootstrap.ps1','clash-guard-ctl.ps1') {
+          foreach ($f in 'packaging/bootstrap.ps1','clash-guard-ctl.ps1','clash-guard-watch-win.ps1') {
             $errors = $null
             [void][Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f),[ref]$null,[ref]$errors)
             if ($errors) { throw ($errors -join "`n") }
           }
+          $watch = Start-Process powershell.exe -ArgumentList '-NoProfile -File clash-guard-watch-win.ps1 -SelfTest' -PassThru
+          if (!$watch.WaitForExit(30000)) { $watch.Kill(); throw 'Windows event self-test timed out' }
+          if ($watch.ExitCode -ne 0) { throw 'Windows event self-test failed' }
           $exe = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
           if (!(Test-Path $exe)) { choco install nsis --yes --no-progress; if ($LASTEXITCODE) { exit $LASTEXITCODE } }
           "MAKENSIS=$exe" >> $env:GITHUB_ENV

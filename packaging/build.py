@@ -11,12 +11,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 PKG = ROOT / 'packaging'
-FILES = '''LICENSE README.md config.example.json install.py apply-clash-optimization.rb
-clash_guard_api.py clash_guard_compat.py clash_guard_profile.py clash-guard-worker.py
-node-identity.py probe-all-nodes.py probe-nodes-rolling.py prune-dead-nodes.py
-refresh-country-groups.py safe-clash-country-update.py verify-enhancement-script.py
-templates/profile-enhancement.template.js'''.split()
-EXTRA = {'windows': ['clash-guard-ctl.ps1', 'clash-guard-watch-win.py', 'templates/clash-guard-watch.xml.example', 'templates/clash-guard-task.xml.example'],
+FILES = 'LICENSE README.md config.example.json templates/profile-enhancement.template.js'.split()
+EXTRA = {'windows': ['clash-guard-ctl.ps1', 'clash-guard-watch-win.ps1', 'templates/clash-guard-watch.xml.example', 'templates/clash-guard-task.xml.example'],
          'macos': ['clash-guard-ctl.sh', 'build-registrar-app.sh',
                    'templates/com.clashguard.agent.plist.example']}
 
@@ -25,10 +21,34 @@ def run(*args, cwd=None):
     subprocess.run(list(map(str, args)), cwd=cwd, check=True)
 
 
-from offline_runtime import bundle
+def core(platform, payload, work):
+    import json
+    d = payload / 'bin'; d.mkdir()
+    native = ROOT / 'native'
+    binaries = []
+    for arch in (['amd64'] if platform == 'windows' else ['amd64', 'arm64']):
+        target = (d / 'guard-core.exe') if platform == 'windows' else (work / ('core-' + arch))
+        subprocess.run(['go', 'build', '-mod=readonly', '-trimpath', '-ldflags=-s -w', '-o', str(target), '.'], cwd=native, check=True,
+                       env={**os.environ, 'GOOS': 'windows' if platform == 'windows' else 'darwin', 'GOARCH': arch, 'CGO_ENABLED': '0'})
+        binaries.append(target)
+    if platform == 'macos':
+        run('lipo', '-create', *binaries, '-output', d / 'guard-core')
+        run('codesign', '--force', '--sign', '-', d / 'guard-core')
+    legal = payload / 'licenses'; legal.mkdir()
+    modules = subprocess.check_output(['go','list','-deps','-f','{{with .Module}}{{if not .Main}}{{.Path}}|{{.Dir}}{{end}}{{end}}','.'], cwd=native, text=True)
+    for line in sorted(set(modules.splitlines())):
+        if not line.strip(): continue
+        name, directory = line.split('|', 1)
+        if not directory: continue
+        for entry in Path(directory).iterdir():
+            if entry.is_file() and entry.name.upper().startswith(('LICENSE','COPYING','NOTICE')):
+                shutil.copy2(entry, legal / (name.replace('/', '_') + '-' + entry.name))
+    goroot = subprocess.check_output(['go','env','GOROOT'], text=True).strip()
+    go_license = next(p for p in (Path(goroot)/'LICENSE',Path(goroot).parent/'LICENSE') if p.is_file())
+    shutil.copy2(go_license, legal / 'Go-LICENSE')
 
 
-def build(platform, out, cache=None):
+def build(platform, out):
     with tempfile.TemporaryDirectory(prefix='clash-guard-build-') as tmp:
         work = Path(tmp)
         image = work / 'volume'
@@ -43,7 +63,7 @@ def build(platform, out, cache=None):
             shutil.copy2(PKG / 'bootstrap.ps1', payload)
             shutil.copy2(PKG / 'windows.nsi', image)
             run(sys.executable, '-B', ROOT / 'audit-secrets.py', '--root', payload)
-            bundle(platform, payload, cache)
+            core(platform, payload, work)
             run(os.environ.get('MAKENSIS', 'makensis'), 'windows.nsi', cwd=image)
             artifact = image / 'ClashGuard-Windows.exe'
         else:
@@ -53,8 +73,7 @@ def build(platform, out, cache=None):
             shutil.copy2(PKG / 'Install.command', setup)
             setup.chmod(0o755)
             run(sys.executable, '-B', ROOT / 'audit-secrets.py', '--root', image)
-            bundle(platform, payload, cache)
-            (payload / 'bin').mkdir()
+            core(platform, payload, work)
             bins = []
             for arch in ('arm64', 'x86_64'):
                 target = work / arch
@@ -67,6 +86,11 @@ def build(platform, out, cache=None):
             archs = subprocess.check_output(['lipo', '-archs', str(registrar)], text=True).split()
             if set(archs) != {'arm64', 'x86_64'}:
                 raise RuntimeError('Missing architecture: ' + str(archs))
+            worker = payload / 'bin/guard-worker'
+            for target in bins:
+                run('xcrun', 'swiftc', '-target', target.name + '-apple-macosx13.0', '-O', PKG / 'GuardWorker.swift', '-o', target)
+            run('lipo', '-create', *bins, '-output', worker)
+            run('codesign', '--force', '--sign', '-', worker)
             exe = app / 'Contents/MacOS/Setup'
             exe.parent.mkdir()
             for target in bins:
@@ -75,7 +99,7 @@ def build(platform, out, cache=None):
             (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({
                 'CFBundleIdentifier': 'com.clashguard.installer', 'CFBundleName': '双击安装 Clash Guard',
                 'CFBundleExecutable': 'Setup', 'CFBundlePackageType': 'APPL', 'CFBundleVersion': '1',
-                'CFBundleShortVersionString': '1.2.0', 'LSMinimumSystemVersion': '13.0',
+                'CFBundleShortVersionString': '2.0.0', 'LSMinimumSystemVersion': '13.0',
                 'NSHighResolutionCapable': True}))
             run('codesign', '--force', '--sign', '-', app)
             run('codesign', '--verify', '--deep', '--strict', app)
@@ -94,6 +118,5 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('platform', choices=EXTRA)
     parser.add_argument('--out', type=Path, default=ROOT / 'dist')
-    parser.add_argument('--runtime-cache', type=Path, help='Use only pre-downloaded, SHA-256 pinned archives from this directory')
     args = parser.parse_args()
-    build(args.platform, args.out.resolve(), args.runtime_cache)
+    build(args.platform, args.out.resolve())

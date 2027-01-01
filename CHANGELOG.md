@@ -1,5 +1,13 @@
 # 当前维护记录
 
+## 原生版 2.0.0
+
+- macOS 和 Windows 共用 Go 维护核心；macOS 使用 Swift 调度，Windows 使用系统文件通知和计划任务。安装端不依赖语言开发环境。
+- 三路隔离验证、统一延迟计量；各地区优先低于 200 ms，缺额才使用最高 300 ms 的双轮合格候选。重载后验证出口并保留有效手选。
+- 源码、两端安装包及校验清单一同入库。删除旧运行脚本和中间迁移工具，保留自动化回归用例。
+
+## 历史版本
+
 - `Changed`（v1.2.0）：图形安装包内置运行依赖，无需在用户机器上调用 WinGet 或从网络下载 Python、Ruby、Node。macOS 继续使用系统 Ruby；更新订阅与实测节点仍会使用网络。
 
 - `Added`：支持 Windows。新增跨平台适配层 `clash_guard_compat.py`（Clash Verge 数据目录、mihomo/Ruby/Node/curl 定位、文件锁、进程树终止）与 `clash_guard_api.py`（Unix socket / 本地 TCP 双栈控制器客户端）。

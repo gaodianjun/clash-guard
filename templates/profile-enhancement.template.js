@@ -354,7 +354,7 @@ function main(config, profileName) {
                   MAX_TOTAL_PROXIES >= 10 && MAX_TOTAL_PROXIES <= 300)
                  ? Math.floor(MAX_TOTAL_PROXIES) : 50;
   var allowBase = Math.max(1, maxTotal - derived.length);
-  if (baseProxies.length > allowBase) {
+  if (!(typeof USE_VERIFIED_POOL !== "undefined" && USE_VERIFIED_POOL) && baseProxies.length > allowBase) {
     // 稳定分区：本版订阅实体在前，历史池补回的在后，各自保持原顺序。
     // 订阅本身超过硬顶时只保留前 allowBase 个订阅，历史池一个都不进。
     var fromSubscription = [], fromPool = [];

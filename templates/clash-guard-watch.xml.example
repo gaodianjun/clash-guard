@@ -10,5 +10,5 @@
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
     <RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure>
   </Settings>
-  <Actions Context="Author"><Exec><Command>__PYTHON__</Command><Arguments>"__WORKER__"</Arguments><WorkingDirectory>__WORK__</WorkingDirectory></Exec></Actions>
+  <Actions Context="Author"><Exec><Command>__POWERSHELL__</Command><Arguments>-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File "__WORKER__"</Arguments><WorkingDirectory>__WORK__</WorkingDirectory></Exec></Actions>
 </Task>

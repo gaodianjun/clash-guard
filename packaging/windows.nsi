@@ -78,7 +78,7 @@ Section
   InitPluginsDir
   SetOutPath "$PLUGINSDIR\payload"
   File /r "payload/*"
-  DetailPrint "Installing bundled private runtimes; no software will be downloaded."
+  DetailPrint "Installing the native core; no software will be downloaded."
   nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy RemoteSigned -File "$PLUGINSDIR\payload\bootstrap.ps1"'
   Pop $0
   StrCmp $0 "0" success

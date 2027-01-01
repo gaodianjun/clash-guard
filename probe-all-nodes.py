@@ -15,11 +15,12 @@ import urllib.parse
 from collections import Counter
 from pathlib import Path
 
-CFG = Path(os.environ.get(
-    "CLASH_CFG",
-    str(Path.home() / "Library/Application Support/io.github.clash-verge-rev.clash-verge-rev/config.yaml")))
+import clash_guard_api as capi
+import clash_guard_compat as compat
+
+CFG = Path(os.environ.get("CLASH_CFG", str(compat.verge_dir() / "config.yaml")))
 # 隔离探测实例可由环境变量接管；默认仍指向本机 Clash Verge 主实例
-PROXY = os.environ.get("CLASH_PROXY", "http://127.0.0.1:7897")
+PROXY = os.environ.get("CLASH_PROXY", "http://127.0.0.1:%d" % compat.mixed_port())
 TRACE = "https://www.cloudflare.com/cdn-cgi/trace"
 CONFIRM_URL = "https://speed.cloudflare.com/__down?bytes=20000"
 SELECTORS = ["🚀 节点选择", "🐟 漏网之鱼", "☁️ CloudFlareCDN"]
@@ -41,26 +42,15 @@ FLAGS = {
     "ES": ("🇪🇸", "西班牙"), "PL": ("🇵🇱", "波兰"), "MX": ("🇲🇽", "墨西哥"),
 }
 
-SOCK = ""
-
-
-def load_socket():
-    override = os.environ.get("CLASH_SOCK")
-    if override:
-        return override
-    for line in CFG.read_text(encoding="utf-8").splitlines():
-        if line.strip().startswith("external-controller-unix:"):
-            return line.split(":", 1)[1].strip()
-    raise SystemExit("config.yaml 中找不到 external-controller-unix")
-
-
 def api(method, path, body=None):
-    args = ["curl", "-s", "-m", "6", "--unix-socket", SOCK, "-X", method]
-    if body is not None:
-        args += ["-H", "Content-Type: application/json",
-                 "-d", json.dumps(body, ensure_ascii=False)]
-    args.append("http://localhost" + path)
-    return subprocess.run(args, capture_output=True, text=True).stdout
+    """调用当前控制器（隔离探测实例通过 CLASH_API_TARGET 环境变量接管）。
+
+    连接失败返回空串，由调用方按既有的「空响应即失败」语义处理。
+    """
+    try:
+        return capi.text(method, path, body, timeout=6)
+    except Exception:
+        return ""
 
 
 def ppath(name):
@@ -139,7 +129,7 @@ def trace_once(node):
     before = connection_ids()
     with tempfile.NamedTemporaryFile(mode="w+", encoding="utf-8", delete=False) as fh:
         tmp = fh.name
-    cmd = ["curl", "-s", "-m", str(TIMEOUT), "-x", PROXY,
+    cmd = [compat.curl_exe(), "-s", "-m", str(TIMEOUT), "-x", PROXY,
            "--limit-rate", "1k", "-o", tmp, TRACE]
     proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     verdict = None
@@ -176,8 +166,8 @@ def trace_once(node):
 def confirm_chain(node):
     """有出口数据但没链证时的专门确认：限速下载保持连接，抓到即终止。"""
     before = connection_ids()
-    cmd = ["curl", "-s", "-m", str(CONFIRM_TIMEOUT), "-x", PROXY,
-           "--limit-rate", "2k", "-o", "/dev/null", CONFIRM_URL]
+    cmd = [compat.curl_exe(), "-s", "-m", str(CONFIRM_TIMEOUT), "-x", PROXY,
+           "--limit-rate", "2k", "-o", os.devnull, CONFIRM_URL]
     proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     verdict = None
     deadline = time.time() + CONFIRM_TIMEOUT
@@ -226,8 +216,7 @@ def entity_nodes(proxies_data):
 
 
 def main():
-    global SOCK
-    SOCK = load_socket()
+    compat.setup_console()
     data = json.loads(api("GET", "/proxies"))["proxies"]
     nodes = entity_nodes(data)
     original = {s: get_now(s) for s in SELECTORS}

@@ -76,7 +76,7 @@ def check(path: Path, root: Path) -> list[str]:
 
     if name in FORBIDDEN_NAMES:
         hits.append("运行时数据文件名: " + name)
-    if name.endswith(FORBIDDEN_SUFFIXES):
+    if name.endswith(FORBIDDEN_SUFFIXES) and path.relative_to(root).as_posix() != '.github/workflows/release.yml':
         hits.append("禁止的扩展名: " + name)
     if any(part in rel for part in FORBIDDEN_PARTS):
         hits.append("缓存目录: " + rel)

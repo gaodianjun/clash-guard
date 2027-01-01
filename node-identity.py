@@ -7,7 +7,6 @@
 """
 import argparse
 import datetime
-import fcntl
 import hashlib
 import json
 import os
@@ -17,13 +16,14 @@ import sys
 import time
 from pathlib import Path
 
+import clash_guard_compat as compat
 from clash_guard_profile import active_profile
 
 W = Path(__file__).resolve().parent
 POOL = W / "node-pool.json"
-D = Path.home() / "Library/Application Support/io.github.clash-verge-rev.clash-verge-rev"
+D = compat.verge_dir()
 REMOTE, JS, _ = active_profile()
-PRUNED = Path.home() / ".local/share/clash-guard-state/pruned-nodes.json"
+PRUNED = compat.STATE / "pruned-nodes.json"
 POOL_DELAY_LIMIT = 200
 POOL_FAILURE_LIMIT = 3
 LOCK = W / ".safe-country-update.lock"
@@ -93,7 +93,8 @@ def yaml_proxies(path):
     code = ('require "yaml"; require "json"; '
             'c=YAML.load_file(ARGV[0]); puts JSON.generate(c["proxies"]||[])')
     out = subprocess.check_output(
-        ["ruby", "-ryaml", "-rjson", "-e", code, str(path)], text=True)
+        compat.ruby_cmd("-ryaml", "-rjson", "-e", code, str(path)), text=True,
+        encoding="utf-8", errors="replace")
     return [p for p in json.loads(out) if isinstance(p, dict)]
 
 
@@ -115,7 +116,8 @@ def save_pool(data):
     tmp = POOL.with_suffix(".json.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        os.fchmod(handle.fileno(), 0o600)
+        if hasattr(os, "fchmod"):
+            os.fchmod(handle.fileno(), 0o600)
         json.dump(data, handle, ensure_ascii=False, indent=2)
     tmp.replace(POOL)
 
@@ -210,22 +212,14 @@ def validate_js_text(text):
                if not re.search(r"\bvar\s+" + v + r"\s*=", country.group(1))]
     if missing:
         raise RuntimeError("JS AUTO COUNTRY GROUPS 缺少变量声明: " + ", ".join(missing))
-    candidates = [os.environ.get("NODE"), str(Path.home() / ".local/bin/node"),
-                  "/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"]
-    for pattern in (".nvm/versions/node/*/bin/node",
-                    ".volta/tools/image/node/*/bin/node"):
-        try:
-            candidates += [str(p) for p in sorted(Path.home().glob(pattern), reverse=True)]
-        except OSError:
-            pass
-    node = next((p for p in candidates if p and Path(p).is_file() and os.access(p, os.X_OK)), None)
+    node = compat.node_exe()
     if not node:
         raise RuntimeError("找不到 node，拒绝在未做语法校验时提交生命周期 JS")
     tmp = JS.with_name(JS.stem + ".lifecycle-check.js")
     try:
         tmp.write_text(text, encoding="utf-8")
         result = subprocess.run([node, "--check", str(tmp)], capture_output=True,
-                                text=True, timeout=30)
+                                text=True, encoding="utf-8", errors="replace", timeout=30)
         if result.returncode != 0:
             raise RuntimeError("生命周期 JS 语法校验失败: " +
                                ((result.stdout or "") + (result.stderr or ""))[-500:])
@@ -524,51 +518,54 @@ def update_pool(config_path, map_path, source_path):
 
 def remove_pool_entry(identifier, allow=False):
     """按指纹前缀或精确名称删除，同时持久记录该链路的排除状态。"""
-    with LOCK.open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise RuntimeError("本轮维护正在执行，结束后可更新历史池排除项") from exc
-        pool = load_pool()
-        excluded = set(pool.get("excluded_fingerprints", []))
-        if allow:
-            matches = [fp for fp in excluded if len(identifier) >= 8 and fp.startswith(identifier)]
-            if len(matches) != 1:
-                raise RuntimeError("请从「历史池」列表指定唯一的排除指纹")
-            fp = matches[0]
-            pool["excluded_fingerprints"] = sorted(excluded - {fp})
-            pool["updated_at"] = now_iso()
-            save_pool(pool)
-            print(f"已解除 {fp[:16]} 的排除。再次达到入库条件后可重新收录。")
-            return
-        entries = pool_entries(pool)
-        matches = [fp for fp, entry in entries.items()
-                   if (len(identifier) >= 8 and fp.startswith(identifier)) or entry["name"] == identifier]
+    try:
+        with compat.locked(LOCK, blocking=False):
+            return update_pool_entries(identifier, allow)
+    except BlockingIOError as exc:
+        raise RuntimeError("本轮维护正在执行，结束后可更新历史池排除项") from exc
+
+
+def update_pool_entries(identifier, allow):
+    pool = load_pool()
+    excluded = set(pool.get("excluded_fingerprints", []))
+    if allow:
+        matches = [fp for fp in excluded if len(identifier) >= 8 and fp.startswith(identifier)]
         if len(matches) != 1:
-            raise RuntimeError("请从「历史池」列表指定唯一的节点指纹")
+            raise RuntimeError("请从「历史池」列表指定唯一的排除指纹")
         fp = matches[0]
-        pool["nodes"] = [entry for key, entry in entries.items() if key != fp]
-        pool["excluded_fingerprints"] = sorted(excluded | {fp})
+        pool["excluded_fingerprints"] = sorted(excluded - {fp})
         pool["updated_at"] = now_iso()
-        # 当前订阅本身仍可使用此节点。仅移除作为历史补位注入的缓存。
-        current = {fingerprint(p) for p in yaml_proxies(REMOTE)}
-        if JS.is_file() and fp not in current:
-            script = JS.read_text(encoding="utf-8")
-            pattern = r"(/\* BEGIN AUTO POOL PROXIES \*/\s*var POOL_PROXIES = )(.*?)(;\s*/\* END AUTO POOL PROXIES \*/)"
-            def rewrite(match):
-                retained = [p for p in json.loads(match[2]) if fingerprint(p) != fp]
-                return match[1] + json.dumps(retained, ensure_ascii=False, indent=2) + match[3]
-            updated, count = re.subn(pattern, rewrite, script, count=1, flags=re.S)
-            if count != 1:
-                raise RuntimeError("无法定位增强脚本的历史补位区块")
-            validate_js_text(updated)
-            temporary = JS.with_suffix(".js.pool-new")
-            temporary.write_text(updated, encoding="utf-8")
-            save_pool(pool)
-            temporary.replace(JS)
-        else:
-            save_pool(pool)
-        print(f"已移除并排除历史节点 {fp[:16]}。运行配置会在下次维护时刷新。")
+        save_pool(pool)
+        print(f"已解除 {fp[:16]} 的排除。再次达到入库条件后可重新收录。")
+        return
+    entries = pool_entries(pool)
+    matches = [fp for fp, entry in entries.items()
+               if (len(identifier) >= 8 and fp.startswith(identifier)) or entry["name"] == identifier]
+    if len(matches) != 1:
+        raise RuntimeError("请从「历史池」列表指定唯一的节点指纹")
+    fp = matches[0]
+    pool["nodes"] = [entry for key, entry in entries.items() if key != fp]
+    pool["excluded_fingerprints"] = sorted(excluded | {fp})
+    pool["updated_at"] = now_iso()
+    # 当前订阅本身仍可使用此节点。仅移除作为历史补位注入的缓存。
+    current = {fingerprint(p) for p in yaml_proxies(REMOTE)}
+    if JS.is_file() and fp not in current:
+        script = JS.read_text(encoding="utf-8")
+        pattern = r"(/\* BEGIN AUTO POOL PROXIES \*/\s*var POOL_PROXIES = )(.*?)(;\s*/\* END AUTO POOL PROXIES \*/)"
+        def rewrite(match):
+            retained = [p for p in json.loads(match[2]) if fingerprint(p) != fp]
+            return match[1] + json.dumps(retained, ensure_ascii=False, indent=2) + match[3]
+        updated, count = re.subn(pattern, rewrite, script, count=1, flags=re.S)
+        if count != 1:
+            raise RuntimeError("无法定位增强脚本的历史补位区块")
+        validate_js_text(updated)
+        temporary = JS.with_suffix(".js.pool-new")
+        temporary.write_text(updated, encoding="utf-8")
+        save_pool(pool)
+        temporary.replace(JS)
+    else:
+        save_pool(pool)
+    print(f"已移除并排除历史节点 {fp[:16]}。运行配置会在下次维护时刷新。")
 
 
 def main():
@@ -613,6 +610,7 @@ def main():
 
 
 if __name__ == "__main__":
+    compat.setup_console()
     try:
         main()
     except (OSError, RuntimeError, ValueError) as exc:

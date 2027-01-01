@@ -8,6 +8,10 @@ APP="$HOME/Applications/Clash守护定时.app"
 REG="$APP/Contents/MacOS/registrar"
 G="$HOME/.local/share/clash-guard-state"
 W="${HOME}/.local/share/clash-guard"
+PY=/usr/bin/python3
+if [[ -x "$HOME/.local/share/clash-guard-runtimes/python/bin/python3" ]]; then
+  PY="$HOME/.local/share/clash-guard-runtimes/python/bin/python3"
+fi
 DOMAIN="gui/$(id -u)/$LABEL"
 
 case "${1:-status}" in
@@ -20,7 +24,7 @@ case "${1:-status}" in
     echo
     echo "===== 守护状态 ====="
     echo "订阅变化触发，每日 12:30 检查；距上次成功满 7 天才完整重测，检查后退出"
-    /usr/bin/python3 "$W/clash-guard-worker.py" --status 2>&1
+    "$PY" "$W/clash-guard-worker.py" --status 2>&1
     echo
     echo "===== 最近 8 条日志 ====="
     tail -n 8 "$G/guard.log" 2>/dev/null || echo "(暂无日志)"
@@ -34,11 +38,11 @@ case "${1:-status}" in
     launchctl kickstart "$DOMAIN" 2>&1
     ;;
   once|单次)
-    /usr/bin/python3 "$W/clash-guard-worker.py" --once
+    "$PY" "$W/clash-guard-worker.py" --once
     ;;
   maintain|维护)
     # 无常驻进程：写指令后用 launchd 显式唤起一次，等价于"事件触发"
-    if ! /usr/bin/python3 "$W/clash-guard-worker.py" --status | grep -q '"clash_alive": true'; then
+    if ! "$PY" "$W/clash-guard-worker.py" --status | grep -q '"clash_alive": true'; then
       echo "Clash 内核未运行，拒绝执行"
       exit 1
     fi
@@ -49,22 +53,22 @@ case "${1:-status}" in
     echo "用 '$0 日志 80' 查看进度"
     ;;
   pool|历史池)
-    /usr/bin/python3 -B "$W/node-identity.py" status
+    "$PY" -B "$W/node-identity.py" status
     ;;
   pool-remove|移除历史)
-    /usr/bin/python3 -B "$W/node-identity.py" remove "${2:?请提供历史节点指纹或精确名称}"
+    "$PY" -B "$W/node-identity.py" remove "${2:?请提供历史节点指纹或精确名称}"
     ;;
   pool-allow|解除排除)
-    /usr/bin/python3 -B "$W/node-identity.py" allow "${2:?请提供排除指纹}"
+    "$PY" -B "$W/node-identity.py" allow "${2:?请提供排除指纹}"
     ;;
   prune|清理)
-    /usr/bin/python3 "$W/prune-dead-nodes.py" --force
+    "$PY" "$W/prune-dead-nodes.py" --force
     ;;
   dryrun|演练)
-    /usr/bin/python3 "$W/prune-dead-nodes.py" --force --dry-run
+    "$PY" "$W/prune-dead-nodes.py" --force --dry-run
     ;;
   verify|自检)
-    /usr/bin/python3 "$W/verify-enhancement-script.py"
+    "$PY" "$W/verify-enhancement-script.py"
     ;;
   enable|启用)
     "$REG" register

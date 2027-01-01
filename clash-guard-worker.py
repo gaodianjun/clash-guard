@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Clash 守护定时 · 一次性 worker（系统级 LaunchAgent 按需唤起，无常驻进程）。
+"""Clash 守护定时 · 一次性 worker（macOS launchd / Windows 任务计划程序按需唤起，无常驻进程）。
 
-生命周期由 macOS launchd 管理，业务生命周期由 Clash 内核决定：
+生命周期由 macOS launchd 或 Windows 任务计划程序管理，业务生命周期由 Clash 内核决定：
   * Clash 内核没在跑  -> 立即退出，不碰任何配置、不联网、不产生常驻进程；
   * Clash 内核在跑    -> 检查订阅变化 / 周期性重测 / 失败重试，干完就退出；
   * Clash 退出        -> 下一轮 worker 立即退出，定时实际停止工作。
@@ -18,32 +18,32 @@
 """
 import argparse
 import datetime
-import fcntl
 import hashlib
 import json
 import os
-import signal
 import subprocess
 import sys
 import time
 from pathlib import Path
 
+import clash_guard_api as capi
+import clash_guard_compat as compat
 from clash_guard_profile import active_profile
 
 W = Path(__file__).resolve().parent
 HOME = Path.home()
-D = HOME / "Library/Application Support/io.github.clash-verge-rev.clash-verge-rev"
+D = compat.verge_dir()
 CFG = D / "config.yaml"
 REMOTE, _, _ = active_profile()
 RUNNER = W / "safe-clash-country-update.py"
 MAIN_STATE = W / ".subscription-trigger-state.json"
 
-GUARD_DIR = HOME / ".local/share/clash-guard-state"
+GUARD_DIR = compat.STATE
 WORKER_STATE = GUARD_DIR / "worker-state.json"
 STATUS = GUARD_DIR / "status.json"
 LOG = GUARD_DIR / "guard.log"
-STD_OUT_LOG = GUARD_DIR / "guard.out.log"   # launchd StandardOutPath
-STD_ERR_LOG = GUARD_DIR / "guard.err.log"   # launchd StandardErrorPath
+STD_OUT_LOG = GUARD_DIR / "guard.out.log"   # macOS launchd StandardOutPath
+STD_ERR_LOG = GUARD_DIR / "guard.err.log"   # macOS launchd StandardErrorPath
 LOCK = GUARD_DIR / "worker.lock"
 FORCE_FILE = GUARD_DIR / "force-maintain"
 
@@ -154,27 +154,9 @@ def set_status(**fields):
     write_json(STATUS, data)
 
 
-def socket_path():
-    for line in CFG.read_text(encoding="utf-8").splitlines():
-        if line.strip().startswith("external-controller-unix:"):
-            return line.split(":", 1)[1].strip()
-    return ""
-
-
 def clash_alive():
-    """用 mihomo 控制 socket 判断内核是否真的活着（陈旧 socket 文件不算）。"""
-    try:
-        sock = socket_path()
-        if not sock or not Path(sock).exists():
-            return False
-        out = subprocess.check_output(
-            ["curl", "--silent", "--max-time", "3", "--unix-socket", sock,
-             "-H", "Authorization: Bearer set-your-secret",
-             "http://localhost/version"],
-            text=True, stderr=subprocess.DEVNULL, timeout=6)
-        return str(json.loads(out).get("version", "")).startswith("v")
-    except Exception:
-        return False
+    """查询 mihomo 控制器 /version 判断内核是否真的活着（支持 Unix socket 与 Windows TCP）。"""
+    return capi.version_ok(timeout=3)
 
 
 def digest():
@@ -228,7 +210,8 @@ def prune_dead_nodes():
         return
     try:
         result = subprocess.run([sys.executable, str(prune)], cwd=str(W),
-                                capture_output=True, text=True, timeout=180)
+                                capture_output=True, text=True, encoding="utf-8",
+                                errors="replace", timeout=180)
         out = ((result.stdout or "") + (result.stderr or "")).strip()
         if not out:
             return
@@ -247,9 +230,11 @@ def transaction_timeout():
     """
     try:
         out = subprocess.check_output(
-            ["ruby", "-ryaml", "-e",
-             'c=YAML.load_file(ARGV[0]); print((c["proxies"] || []).size)', str(REMOTE)],
-            text=True, timeout=20, stderr=subprocess.DEVNULL)
+            compat.ruby_cmd("-ryaml", "-e",
+                            'c=YAML.load_file(ARGV[0]); print((c["proxies"] || []).size)',
+                            str(REMOTE)),
+            text=True, encoding="utf-8", errors="replace", timeout=20,
+            stderr=subprocess.DEVNULL)
         sub_count = max(0, int(out.strip()))
     except Exception:
         sub_count = 42       # 读不到订阅时沿用旧假设，不擅自放大预算
@@ -266,18 +251,17 @@ def run_transaction(source, already_updated=False):
     proc = None
     try:
         proc = subprocess.Popen(cmd, cwd=str(W), stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, text=True,
-                                start_new_session=True)
+                                stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                                errors="replace", start_new_session=not compat.IS_WINDOWS)
         try:
             stdout, stderr = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
-            # 终止整个进程组，确保事务启动的隔离 mihomo 不会残留并占用 17898/socket。
+            # 终止整个进程树，确保事务启动的隔离 mihomo 不会残留并占用 17898/控制器端口。
+            compat.stop_process_tree(proc, grace=8)
             try:
-                os.killpg(proc.pid, signal.SIGTERM)
-                proc.communicate(timeout=8)
-            except subprocess.TimeoutExpired:
-                os.killpg(proc.pid, signal.SIGKILL)
-                proc.communicate()
+                proc.communicate(timeout=5)
+            except Exception:
+                pass
             log("事务超时（%d 分钟），已终止整个隔离进程组" % (timeout // 60))
             return 1
         output = ((stdout or "") + (stderr or "")).strip()
@@ -287,10 +271,7 @@ def run_transaction(source, already_updated=False):
         return proc.returncode
     except Exception as exc:
         if proc and proc.poll() is None:
-            try:
-                os.killpg(proc.pid, signal.SIGTERM)
-            except Exception:
-                pass
+            compat.stop_process_tree(proc, grace=5)
         log("事务启动失败: %s" % exc)
         return 1
 
@@ -491,8 +472,9 @@ def do_force_maintain():
 def run_once():
     """生产模式：被 launchd 唤起一次，干完立刻退出，不留常驻进程。
 
-    触发源：WatchPaths 订阅文件事件 / StartCalendarInterval 每日 12:30（判断点，非必然执行）/
-    clash-guard maintain 显式 kickstart / 登录。
+    触发源：macOS 为 WatchPaths 订阅文件事件 / StartCalendarInterval 每日 12:30；
+    Windows 为订阅写入通知 / 登录补查 / 每日 12:30 日历任务 /
+    手动维护指令。
     Clash 不在线时 check() 立即返回，等于「Clash 退出，定时也退出」。
     """
     # 每次唤起都先压一次日志预算：即使本轮不写日志（例如 launchd 自己
@@ -535,6 +517,7 @@ def run_loop():
 
 
 def main():
+    compat.setup_console()
     parser = argparse.ArgumentParser()
     parser.add_argument("--status", action="store_true", help="只打印状态")
     parser.add_argument("--once", action="store_true", help="检查一轮后退出（默认行为）")
@@ -547,22 +530,21 @@ def main():
         print(json.dumps(read_json(STATUS), ensure_ascii=False, indent=2))
         return 0
 
-    LOCK.touch(exist_ok=True)
-    with LOCK.open("r+") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            # 已有事务在跑；额外的唤起直接静默退出，避免刷日志与并发改动
-            return 0
-        if args.force_daily:
-            if not clash_alive():
-                print("Clash 内核未运行，拒绝执行")
-                return 1
-            return run_transaction("schedule")
-        if args.loop:
-            return run_loop()
-        return run_once()
+    try:
+        with compat.locked(LOCK, blocking=False) as lock:
+            if args.force_daily:
+                if not clash_alive():
+                    print("Clash 内核未运行，拒绝执行")
+                    return 1
+                return run_transaction("schedule")
+            if args.loop:
+                return run_loop()
+            return run_once()
+    except BlockingIOError:
+        # 已有事务在跑；额外的唤起直接静默退出，避免刷日志与并发改动
+        return 0
 
 
 if __name__ == "__main__":
+    compat.setup_console()
     raise SystemExit(main())

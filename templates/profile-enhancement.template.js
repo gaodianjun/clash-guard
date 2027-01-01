@@ -31,7 +31,7 @@ var MAX_TOTAL_PROXIES = 50;
 var USE_VERIFIED_POOL = false;
 var COUNTRY_GROUPS = [];
 var NODE_LABELS = {};
-var DEFAULT_GROUP = "🇺🇸 美国优选";
+var DEFAULT_GROUP = "🚦 智能出口";
 var SMART_GROUP = "🚦 智能出口";
 /* END AUTO COUNTRY GROUPS */
 
@@ -441,50 +441,19 @@ function main(config, profileName) {
     legacyBuilt.push(spec.name);
   }
 
-  // ---- 6b. 智能出口：美国组 -> 美国实体二次兜底 -> 其他国家 ----
-  // 美国组按延迟选最快；若嵌套组这一层短暂误报 Error，fallback 继续逐个
-  // 尝试同一批已验证美国实体，只有它们也全部不可用才落到其他国家。
-  // 用户手动切换入口（如 ♻️ 自动选择）不受本组影响。
-  var smartBuilt = false;
-  var usReady = contains(legacyBuilt, DEFAULT_GROUP);
-  var usNodes = [];
-  for (i = 0; i < COUNTRY_GROUPS.length; i++) {
-    if (COUNTRY_GROUPS[i].name === DEFAULT_GROUP) {
-      for (j = 0; j < COUNTRY_GROUPS[i].nodes.length; j++) {
-        if (contains(proxyNames, COUNTRY_GROUPS[i].nodes[j])) {
-          usNodes.push(COUNTRY_GROUPS[i].nodes[j]);
-        }
+  // 美国有合格成员时默认选美国；无美国时默认跨地区。所有实测地区仍可选。
+  var smartBuilt = fallbackBuilt;
+  if (smartBuilt) {
+    var options = [FALLBACK_GROUP].concat(legacyBuilt);
+    for (i = 0; i < COUNTRY_GROUPS.length; i++) {
+      spec = COUNTRY_GROUPS[i];
+      if (spec.loc === "US" && contains(legacyBuilt, spec.name)) {
+        options.splice(options.indexOf(spec.name), 1);
+        options.unshift(spec.name);
+        break;
       }
     }
-  }
-  var smartProxies = [];
-  var usPreferred = usNodes.length > 0 && usReady;
-  if (usPreferred) {
-    smartProxies.push(DEFAULT_GROUP);
-    // 第二层仍是美国具体节点，防止美国组自身的嵌套健康检查短暂误报。
-    for (i = 0; i < usNodes.length; i++) smartProxies.push(usNodes[i]);
-    // 最后才加入非美国节点，作为美国全部不可用时的不断网兜底。
-    for (i = 0; i < fallbackMembers.length; i++) {
-      if (!contains(usNodes, fallbackMembers[i])) smartProxies.push(fallbackMembers[i]);
-    }
-  } else {
-    for (i = 0; i < fallbackMembers.length; i++) smartProxies.push(fallbackMembers[i]);
-  }
-  if (fallbackMembers.length > 0) {
-    smartBuilt = true;
-    var smartSpec;
-    if (usPreferred) {
-      smartSpec = {
-        name: SMART_GROUP, type: "fallback", url: HEALTH_URL,
-        interval: 317, lazy: true, proxies: smartProxies
-      };
-    } else {
-      smartSpec = {
-        name: SMART_GROUP, type: GROUP_TYPE, url: HEALTH_URL,
-        interval: GROUP_INTERVAL, tolerance: GROUP_TOLERANCE,
-        proxies: smartProxies.slice(0)
-      };
-    }
+    var smartSpec = {name: SMART_GROUP, type: "select", proxies: options};
     idx = -1;
     for (j = 0; j < groups.length; j++) {
       if (groups[j].name === SMART_GROUP) idx = j;

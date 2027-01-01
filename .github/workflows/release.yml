@@ -1,0 +1,58 @@
+name: Build installers
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: macos-15
+            target: macos
+          - os: windows-2022
+            target: windows
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Audit public checkout
+        run: python -B audit-secrets.py --root .
+      - name: Check Windows PowerShell and locate NSIS
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          foreach ($f in 'packaging/bootstrap.ps1','clash-guard-ctl.ps1') {
+            $errors = $null
+            [void][Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f),[ref]$null,[ref]$errors)
+            if ($errors) { throw ($errors -join "`n") }
+          }
+          $exe = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (!(Test-Path $exe)) { choco install nsis --yes --no-progress; if ($LASTEXITCODE) { exit $LASTEXITCODE } }
+          "MAKENSIS=$exe" >> $env:GITHUB_ENV
+      - run: python -B packaging/build.py ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ matrix.target }}
+          path: dist/ClashGuard-*
+          if-no-files-found: error
+  draft:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: installer-*
+          merge-multiple: true
+          path: dist
+      - name: Prepare draft for manual acceptance
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum ClashGuard-Windows.exe ClashGuard-macOS.dmg > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "$GITHUB_REF_NAME" --generate-notes ClashGuard-Windows.exe ClashGuard-macOS.dmg SHA256SUMS.txt

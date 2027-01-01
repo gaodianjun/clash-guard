@@ -17,7 +17,6 @@
 """
 import argparse
 import datetime
-import fcntl
 import hashlib
 import json
 import os
@@ -29,14 +28,16 @@ import time
 import urllib.parse
 from pathlib import Path
 
+import clash_guard_api as capi
+import clash_guard_compat as compat
 from clash_guard_profile import active_profile
 
 W = Path(__file__).resolve().parent
 HOME = Path.home()
-D = HOME / "Library/Application Support/io.github.clash-verge-rev.clash-verge-rev"
+D = compat.verge_dir()
 RUNTIME = D / "clash-verge.yaml"
 CFG = D / "config.yaml"
-GUARD = HOME / ".local/share/clash-guard-state"
+GUARD = compat.STATE
 WATCH = GUARD / "dead-node-watch.json"
 PRUNED = GUARD / "pruned-nodes.json"
 BACKUP_DIR = GUARD / "prune-backups"
@@ -48,7 +49,6 @@ COUNTRY_BEGIN = "/* BEGIN AUTO COUNTRY GROUPS */"
 COUNTRY_END = "/* END AUTO COUNTRY GROUPS */"
 PRUNED_BEGIN = "/* BEGIN AUTO PRUNED PROXIES */"
 PRUNED_END = "/* END AUTO PRUNED PROXIES */"
-MIHOMO = "/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo"
 
 CONSECUTIVE = 3           # 连续 3 轮有效观测后才删
 MAX_ERROR_RATIO = 0.40   # error 占比 >40% -> 疑似上游整体抖动，整轮跳过
@@ -109,28 +109,11 @@ def write_json(path, data):
     tmp.replace(path)
 
 
-def socket_path():
-    try:
-        out = subprocess.check_output(
-            ["pgrep", "-fl", "verge-mihomo"], text=True, timeout=6)
-        for line in out.splitlines():
-            if "-ext-ctl-unix" in line:
-                return line.split("-ext-ctl-unix", 1)[1].strip().split()[0]
-    except Exception:
-        pass
-    try:
-        for line in CFG.read_text(encoding="utf-8").splitlines():
-            if line.strip().startswith("external-controller-unix:"):
-                return line.split(":", 1)[1].strip()
-    except Exception:
-        pass
-    return ""
-
-
 def curl(args, timeout=15):
     try:
-        return subprocess.run(["curl", "--silent", "--max-time", str(timeout)] + args,
-                              capture_output=True, text=True, timeout=timeout + 3)
+        return subprocess.run([compat.curl_exe(), "--silent", "--max-time", str(timeout)] + args,
+                              capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=timeout + 3)
     except Exception:
         return None
 
@@ -139,7 +122,7 @@ def host_online():
     """不走代理的直连探测：任一可达即认为本机联网（先快后慢）。"""
     for url, limit in (("https://www.baidu.com", 4),
                        ("https://www.cloudflare.com/cdn-cgi/trace", 6)):
-        r = curl(["--noproxy", "*", "-o", "/dev/null", "-w", "%{http_code}", url], limit)
+        r = curl(["--noproxy", "*", "-o", os.devnull, "-w", "%{http_code}", url], limit)
         if r and r.stdout.strip().startswith("2"):
             say("本机直连正常: %s" % url)
             return True
@@ -148,7 +131,7 @@ def host_online():
 
 
 def proxy_ok():
-    r = curl(["-x", "http://127.0.0.1:7897", "-m", "12",
+    r = curl(["-x", "http://127.0.0.1:%d" % compat.mixed_port(), "-m", "12",
               "https://www.cloudflare.com/cdn-cgi/trace"], 15)
     if not r:
         return False
@@ -159,12 +142,9 @@ def proxy_ok():
     return bool(loc)
 
 
-def get_proxies(sock):
-    r = curl(["--unix-socket", sock, "http://localhost/proxies"], 12)
-    if not r or not r.stdout.strip():
-        return {}
+def get_proxies():
     try:
-        return json.loads(r.stdout).get("proxies", {})
+        return capi.get_proxies(timeout=12)
     except Exception:
         return {}
 
@@ -181,8 +161,9 @@ end
 puts JSON.generate(out)
 '''
     try:
-        out = subprocess.check_output(["ruby", "-e", script, str(RUNTIME)],
-                                      text=True, timeout=90)
+        out = subprocess.check_output(compat.ruby_cmd("-e", script, str(RUNTIME)),
+                                      text=True, encoding="utf-8", errors="replace",
+                                      timeout=90)
         return json.loads(out.strip().splitlines()[-1])
     except Exception as exc:
         say("读取组定义失败(本轮不删除): %s" % exc)
@@ -233,11 +214,11 @@ puts JSON.generate({"before" => before, "after" => (c["proxies"] || []).size,
                     "groups" => (c["proxy-groups"] || []).size,
                     "group_names" => (c["proxy-groups"] || []).map { |g| g["name"] }})
 '''
-    names = Path("/tmp/clash-prune-dead.json")
+    names = compat.TMP / "clash-prune-dead.json"
     names.write_text(json.dumps(sorted(dead), ensure_ascii=False), encoding="utf-8")
     out = subprocess.check_output(
-        ["ruby", "-e", script, str(RUNTIME), str(names), str(out_path)],
-        text=True, timeout=120)
+        compat.ruby_cmd("-e", script, str(RUNTIME), str(names), str(out_path)),
+        text=True, encoding="utf-8", errors="replace", timeout=120)
     return json.loads(out.strip().splitlines()[-1])
 
 
@@ -245,8 +226,9 @@ def yaml_proxy_defs(path):
     """读取运行 YAML 的完整实体定义，供软删除留档，不能依赖 API 简表。"""
     script = ('require "yaml";require "json";c=YAML.load_file(ARGV[0]);'
               'puts JSON.generate(c["proxies"]||[])')
-    out = subprocess.check_output(["ruby", "-e", script, str(path)],
-                                  text=True, timeout=60)
+    out = subprocess.check_output(compat.ruby_cmd("-e", script, str(path)),
+                                  text=True, encoding="utf-8", errors="replace",
+                                  timeout=60)
     return {str(p.get("name")): p for p in json.loads(out)
             if isinstance(p, dict) and p.get("name")}
 
@@ -373,12 +355,12 @@ def restore_sidecars(js_backup, countries_backup):
     COUNTRIES.write_bytes(countries_backup)
 
 
-def reload_config(sock):
-    body = json.dumps({"path": str(RUNTIME)}, ensure_ascii=False)
-    r = curl(["--unix-socket", sock, "-X", "PUT", "-H", "Content-Type: application/json",
-              "-d", body, "-o", "/dev/null", "-w", "%{http_code}",
-              "http://localhost/configs"], 15)
-    return bool(r and r.stdout.strip() in ("200", "204"))
+def reload_config():
+    try:
+        capi.reload_config(RUNTIME, timeout=15)
+        return True
+    except Exception:
+        return False
 
 
 def restore_optional(path, content):
@@ -389,11 +371,11 @@ def restore_optional(path, content):
         path.write_bytes(content)
 
 
-def rollback_files_and_kernel(backup, js_backup, countries_backup, sock):
+def rollback_files_and_kernel(backup, js_backup, countries_backup):
     """恢复三份持久文件并核验旧配置是否重新加载。"""
     shutil.copy2(backup, RUNTIME)
     restore_sidecars(js_backup, countries_backup)
-    reloaded = reload_config(sock)
+    reloaded = reload_config()
     if not reloaded:
         say("警告：文件已回滚，但内核重载旧配置失败，需等待客户端重启")
     return reloaded
@@ -417,27 +399,24 @@ def main():
     # 与安全维护事务共用同一把锁：Clash守护「清理」是用户可直接触发的入口，
     # 若与订阅维护并发，双方会互相覆盖 RUNTIME/JS 或把对方已提交的结果回滚。
     lock_path = W / ".safe-country-update.lock"
-    lock_path.touch(exist_ok=True)
-    with lock_path.open("r+") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            say("已有维护事务在跑，本轮清理跳过（避免并发改写配置）")
-            return 0
-        return run_cleanup(args)
+    try:
+        with compat.locked(lock_path, blocking=False):
+            return run_cleanup(args)
+    except BlockingIOError:
+        say("已有维护事务在跑，本轮清理跳过（避免并发改写配置）")
+        return 0
 
 
 def run_cleanup(args):
     if not RUNTIME.exists():
         say("运行配置不存在，退出")
         return 1
-    sock = socket_path()
-    if not sock or not Path(sock).exists():
+    if not capi.version_ok(timeout=3):
         say("Clash 内核未运行，退出")
         return 0
 
-    # --- 保护 2：内核 API 可用（纯本地 unix socket，零外网流量）---
-    proxies = get_proxies(sock)
+    # --- 保护 2：内核 API 可用（纯本地控制器，零外网流量）---
+    proxies = get_proxies()
     if not proxies:
         say("内核 /proxies 无响应，本轮跳过")
         return 0
@@ -530,7 +509,7 @@ def run_cleanup(args):
     original_defs = yaml_proxy_defs(backup)
     js_backup = JS.read_bytes()
     countries_backup = COUNTRIES.read_bytes()
-    candidate = Path("/tmp/clash-prune-candidate-%s.yaml" % stamp)
+    candidate = compat.TMP / ("clash-prune-candidate-%s.yaml" % stamp)
     try:
         stat = build_candidate(dead, candidate)
         say("候选配置: 节点 %d -> %d，组 %d" %
@@ -543,8 +522,9 @@ def run_cleanup(args):
         if smart not in (stat.get("group_names") or []):
             raise RuntimeError(
                 "候选配置缺少「%s」组，疑似增强脚本失效后客户端已回退原生配置，拒绝提交" % smart)
-        test = subprocess.run([MIHOMO, "-t", "-f", str(candidate), "-d", str(D)],
-                              capture_output=True, text=True, timeout=90)
+        test = subprocess.run([compat.mihomo_bin(), "-t", "-f", str(candidate), "-d", str(D)],
+                              capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=90)
         if "successful" not in ((test.stdout or "") + (test.stderr or "")).lower():
             raise RuntimeError("内核校验失败: " +
                                ((test.stdout or "") + (test.stderr or "")).strip()[-200:])
@@ -573,12 +553,12 @@ def run_cleanup(args):
         shutil.copy2(candidate, RUNTIME)
         restart_count = sync_restart_snapshot(dead, dead_fps, pruned_defs)
     except Exception as exc:
-        rollback_files_and_kernel(backup, js_backup, countries_backup, sock)
+        rollback_files_and_kernel(backup, js_backup, countries_backup)
         say("重启恢复快照同步失败，已回滚: %s" % exc)
         candidate.unlink(missing_ok=True)
         return 1
-    if not reload_config(sock):
-        rollback_files_and_kernel(backup, js_backup, countries_backup, sock)
+    if not reload_config():
+        rollback_files_and_kernel(backup, js_backup, countries_backup)
         say("热重载失败，运行配置与重启快照已恢复")
         candidate.unlink(missing_ok=True)
         return 1
@@ -588,7 +568,7 @@ def run_cleanup(args):
     ok = sum(1 for _ in range(3) if proxy_ok())
     say("热重载后出口采样: %d/3 成功" % ok)
     if ok == 0:
-        rollback_files_and_kernel(backup, js_backup, countries_backup, sock)
+        rollback_files_and_kernel(backup, js_backup, countries_backup)
         say("出口全部失败，运行配置与重启快照已恢复")
         candidate.unlink(missing_ok=True)
         return 1
@@ -639,7 +619,7 @@ def run_cleanup(args):
     except Exception as exc:
         restore_optional(PRUNED, pruned_backup)
         restore_optional(WATCH, watch_backup)
-        rollback_files_and_kernel(backup, js_backup, countries_backup, sock)
+        rollback_files_and_kernel(backup, js_backup, countries_backup)
         say("软删除状态写入失败，整笔清理已回滚: %s" % exc)
         candidate.unlink(missing_ok=True)
         return 1
@@ -650,4 +630,5 @@ def run_cleanup(args):
 
 
 if __name__ == "__main__":
+    compat.setup_console()
     raise SystemExit(main())

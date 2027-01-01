@@ -22,7 +22,6 @@
 出口漂移或订阅更新后的完整流程：
   python3 probe-nodes-rolling.py && python3 refresh-country-groups.py --apply
 """
-import fcntl
 import json
 import os
 import re
@@ -31,21 +30,21 @@ import subprocess
 import sys
 from pathlib import Path
 
+import clash_guard_api as capi
+import clash_guard_compat as compat
 from clash_guard_profile import active_profile
 
 W = Path(__file__).parent
 HOME = Path.home()
-D = HOME / "Library/Application Support/io.github.clash-verge-rev.clash-verge-rev"
+D = compat.verge_dir()
 _, JS, _ = active_profile()
 RUNTIME = D / "clash-verge.yaml"
-MIHOMO = "/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo"
 SRC = W / "node-country-map.json"
 OUT = W / "country-groups.json"
 LOCK = W / ".safe-country-update.lock"
 STAGING = W / "state/maintenance"
 SELECTORS = ["🚀 节点选择", "🐟 漏网之鱼", "☁️ CloudFlareCDN"]
 SMART_GROUP = "🚦 智能出口"
-US_GROUP = "🇺🇸 美国优选"
 
 
 def capacity_cap():
@@ -74,33 +73,9 @@ def endpoint_key(proxy):
                       proxy.get("port", "?"))
 
 
-def load_socket():
-    for line in (D / "config.yaml").read_text(encoding="utf-8").splitlines():
-        if line.strip().startswith("external-controller-unix:"):
-            return line.split(":", 1)[1].strip()
-    raise SystemExit("找不到 external-controller-unix")
-
-
 def find_node():
-    """launchd 的 PATH 只有 /usr/bin:/bin，node 不在其中。
-
-    2026-11-10 事故：守护由 launchd 唤起时 `node --check` 抛
-    FileNotFoundError，导致整个安全维护事务失败并回滚、国家组没恢复。
-    这里改为主动定位绝对路径；找不到就降级跳过校验，绝不让事务回滚。
-    """
-    candidates = [shutil.which("node")]
-    for pattern in (".local/bin/node",
-                    ".nvm/versions/node/*/bin/node",
-                    ".volta/tools/image/node/*/bin/node"):
-        try:
-            candidates.extend(str(p) for p in sorted(HOME.glob(pattern), reverse=True))
-        except OSError:
-            pass
-    candidates.extend(["/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"])
-    for item in candidates:
-        if item and Path(item).is_file() and os.access(item, os.X_OK):
-            return item
-    return None
+    """后台唤起时 PATH 往往不含 node，主动定位绝对路径；找不到就降级跳过校验。"""
+    return compat.node_exe() or None
 
 
 def check_js_syntax():
@@ -122,7 +97,8 @@ def check_js_syntax():
     if not node:
         print("  JS 语法校验: 未找到 node，已做结构校验（固定模板 + JSON 常量，安全）")
         return
-    subprocess.run([node, "--check", str(JS)], check=True)
+    subprocess.run([node, "--check", str(JS)], check=True, encoding="utf-8",
+                   errors="replace")
     print("  JS 语法校验 OK (%s)" % node)
 
 
@@ -135,7 +111,8 @@ def config_names(path):
         '((c["proxy-groups"]||[]).map{|g| g["name"]}))'
     )
     out = subprocess.check_output(
-        ["ruby", "-ryaml", "-rjson", "-e", ruby, str(path)], text=True)
+        compat.ruby_cmd("-ryaml", "-rjson", "-e", ruby, str(path)), text=True,
+        encoding="utf-8", errors="replace")
     return set(json.loads(out))
 
 
@@ -162,8 +139,8 @@ File.write(ARGV[2], c.to_yaml)
 puts JSON.generate({"before" => original.size, "after" => c["proxies"].size})
 '''
     return json.loads(subprocess.check_output(
-        ["ruby", "-e", ruby_filter, str(base_path), str(names_file), str(out_path)],
-        text=True).strip().splitlines()[-1])
+        compat.ruby_cmd("-e", ruby_filter, str(base_path), str(names_file), str(out_path)),
+        text=True, encoding="utf-8", errors="replace").strip().splitlines()[-1])
 
 
 def fix_selected(text, valid, default):
@@ -281,9 +258,9 @@ def main():
     print("  展示名标签 %d 个，样例: %s" % (
         len(labels), " | ".join(sorted(labels.values())[:3])))
 
-    default = US_GROUP
-    print(f"  美国优先: {'有可用成员' if any(g['loc'] == 'US' for g in groups) else '无可用成员'}"
-          f" | 入口默认目标: {SMART_GROUP}")
+    default = SMART_GROUP
+    preferred = next((g['name'] for g in groups if g['loc'] == 'US'), '🌐 全局兜底')
+    print(f"  智能出口可选地区: {len(groups)} | 默认: {preferred}")
 
     old_managed_names = set()
     if OUT.exists():
@@ -368,10 +345,11 @@ def main():
     base = filtered
 
     tmp = STAGING / "clash-country-final.yaml"
-    subprocess.run(["ruby", str(W / "apply-clash-optimization.rb"),
-                    str(base), str(tmp)], check=True)
-    check = subprocess.run([MIHOMO, "-t", "-f", str(tmp), "-d", str(D)],
-                           capture_output=True, text=True)
+    subprocess.run(compat.ruby_cmd(str(W / "apply-clash-optimization.rb"),
+                                   str(base), str(tmp)), check=True)
+    check = subprocess.run([compat.mihomo_bin(), "-t", "-f", str(tmp), "-d", str(D)],
+                           capture_output=True, text=True, encoding="utf-8",
+                           errors="replace")
     tail = (check.stdout + check.stderr).strip().splitlines()[-3:]
     if "successful" not in (check.stdout + check.stderr):
         raise SystemExit("内核校验失败:\n" + "\n".join(tail))
@@ -387,14 +365,10 @@ def main():
     for c in changes or ["三个 selector 均已是有效选择，未改动（保留用户手动选择）"]:
         print(f"  profiles.yaml: {c}")
 
-    sock = load_socket()
-    r = subprocess.run(["curl", "-s", "-m", "15", "-o", "/dev/null", "-w", "%{http_code}",
-                        "--unix-socket", sock, "-X", "PUT",
-                        "-H", "Content-Type: application/json",
-                        "-d", json.dumps({"path": str(RUNTIME)}, ensure_ascii=False),
-                        "http://localhost/configs"], capture_output=True, text=True)
-    print(f"重载内核 HTTP {r.stdout}")
-    if r.stdout.strip() not in ("204", "200"):
+    status, _ = capi.request("PUT", "/configs", {"path": str(RUNTIME)}, timeout=15,
+                             raise_for_status=False)
+    print(f"重载内核 HTTP {status}")
+    if status not in (204, 200):
         raise SystemExit("重载失败，请检查内核状态")
 
 
@@ -411,10 +385,10 @@ def _run_main_with_lock():
     """独立直跑也必须与 safe/prune 共用一把锁并自带文件回滚。"""
     if os.environ.get("CLASH_REFRESH_PARENT_LOCK_HELD") == "1":
         return main()
-    LOCK.parent.mkdir(parents=True, exist_ok=True)
-    with LOCK.open("a+") as lock:
+    from contextlib import ExitStack
+    with ExitStack() as stack:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            stack.enter_context(compat.locked(LOCK, blocking=False))
         except BlockingIOError:
             print("已有配置维护任务运行，本次刷新延后", file=sys.stderr)
             return 75
@@ -428,13 +402,7 @@ def _run_main_with_lock():
             # --apply 可能已把候选加载进内核；文件恢复后尽力重载旧运行配置。
             if "--apply" in sys.argv and RUNTIME.exists():
                 try:
-                    sock = load_socket()
-                    subprocess.run([
-                        "curl", "-s", "-m", "15", "-o", "/dev/null",
-                        "--unix-socket", sock, "-X", "PUT",
-                        "-H", "Content-Type: application/json", "-d",
-                        json.dumps({"path": str(RUNTIME)}, ensure_ascii=False),
-                        "http://localhost/configs"], check=False)
+                    capi.reload_config(RUNTIME, timeout=15)
                 except Exception as exc:
                     print("独立刷新文件已回滚，但旧配置重载未完成: %s" % exc,
                           file=sys.stderr)
@@ -442,5 +410,6 @@ def _run_main_with_lock():
 
 
 if __name__ == "__main__":
+    compat.setup_console()
     result = _run_main_with_lock()
     raise SystemExit(result if isinstance(result, int) else 0)

@@ -6,7 +6,9 @@ import sys
 from functools import lru_cache
 from pathlib import Path
 
-VERGE_DIR = Path.home() / "Library/Application Support/io.github.clash-verge-rev.clash-verge-rev"
+import clash_guard_compat as compat
+
+VERGE_DIR = compat.verge_dir()
 PROFILES_FILE = VERGE_DIR / "profiles.yaml"
 PROFILES_DIR = VERGE_DIR / "profiles"
 
@@ -27,8 +29,8 @@ def active_profile():
     if not PROFILES_FILE.is_file():
         raise RuntimeError("找不到 Clash Verge 的 profiles.yaml，请先导入订阅")
     result = subprocess.run(
-        ["/usr/bin/ruby", "-ryaml", "-rjson", "-e", READ_PROFILE, str(PROFILES_FILE)],
-        text=True, capture_output=True, timeout=30,
+        compat.ruby_cmd("-ryaml", "-rjson", "-e", READ_PROFILE, str(PROFILES_FILE)),
+        text=True, encoding="utf-8", errors="replace", capture_output=True, timeout=30,
     )
     if result.returncode:
         raise RuntimeError(result.stderr.strip() or "读取 Clash Verge 订阅失败")
@@ -40,6 +42,7 @@ def active_profile():
 
 
 if __name__ == "__main__":
+    compat.setup_console()
     try:
         subscription, enhancement, _ = active_profile()
         print(subscription if sys.argv[1:] == ["--subscription"] else enhancement)

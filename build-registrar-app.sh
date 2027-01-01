@@ -15,11 +15,12 @@ PLIST="$CONTENTS/Library/LaunchAgents/com.clashguard.agent.plist"
 TEMPLATE="templates/com.clashguard.agent.plist.example"
 LAUNCHER="$HOME/.local/share/background-launchers/Clash守护定时"
 
-SUBSCRIPTION=$(/usr/bin/python3 -B clash_guard_profile.py --subscription)
+PYTHON=${CLASH_GUARD_PYTHON:-/usr/bin/python3}
+SUBSCRIPTION=$("$PYTHON" -B clash_guard_profile.py --subscription)
 STAGED=$(mktemp -d)
 trap 'rm -rf "$STAGED"' EXIT
 
-/usr/bin/python3 - "$TEMPLATE" "$STAGED/agent.plist" "$HOME" "$SUBSCRIPTION" <<'PYPLIST'
+"$PYTHON" - "$TEMPLATE" "$STAGED/agent.plist" "$HOME" "$SUBSCRIPTION" <<'PYPLIST'
 import plistlib, sys
 from pathlib import Path
 source, target, home, watch = sys.argv[1:]
@@ -33,15 +34,12 @@ PYPLIST
 
 mkdir -p "$(dirname "$LAUNCHER")" "$HOME/.local/share/clash-guard-state"
 # launchd 实际执行的入口（plist 的 ProgramArguments 指向这里）
-cat > "$STAGED/launcher" <<'EOF'
-#!/bin/bash
-exec /usr/bin/python3 -B "$HOME/.local/share/clash-guard/clash-guard-worker.py" "$@"
-EOF
+printf '#!/bin/bash\nexec %q -B "$HOME/.local/share/clash-guard/clash-guard-worker.py" "$@"\n' "$PYTHON" > "$STAGED/launcher"
 install -m 755 "$STAGED/launcher" "$LAUNCHER"
 
 REG="$CONTENTS/MacOS/registrar"
 if [[ -x "$REG" && -f "$PLIST" ]] && codesign --verify "$APP" &&
-   /usr/bin/python3 -c 'import plistlib, sys; a, b = (plistlib.load(open(p, "rb")) for p in sys.argv[1:]); sys.exit(a != b)' "$PLIST" "$STAGED/agent.plist"; then
+   "$PYTHON" -c 'import plistlib, sys; a, b = (plistlib.load(open(p, "rb")) for p in sys.argv[1:]); sys.exit(a != b)' "$PLIST" "$STAGED/agent.plist"; then
   STATUS=$("$REG" status)
   if [[ "$STATUS" == *'enabled(1)'* ]]; then
     echo "后台项已启用"
@@ -52,12 +50,12 @@ if [[ -x "$REG" && -f "$PLIST" ]] && codesign --verify "$APP" &&
     exit 1
   fi
 else
-  command -v swiftc >/dev/null 2>&1 || {
-    echo "缺少 swiftc，请先安装 Xcode Command Line Tools: xcode-select --install" >&2
-    exit 1
-  }
-  echo "编译 registrar ..."
-  swiftc clash-guard-registrar.swift -o "$STAGED/registrar"
+  if [[ -f bin/registrar ]]; then
+    install -m 755 bin/registrar "$STAGED/registrar"
+  else
+    command -v swiftc >/dev/null || { echo '源码安装需要 Swift 编译器' >&2; exit 1; }
+    swiftc clash-guard-registrar.swift -o "$STAGED/registrar"
+  fi
   if [[ -x "$REG" ]] && "$REG" status 2>/dev/null | grep -Fq 'enabled(1)'; then
     "$REG" unregister
   fi
@@ -65,7 +63,7 @@ else
   install -m 755 "$STAGED/registrar" "$REG"
   cp "$STAGED/agent.plist" "$PLIST"
   echo "生成 Info.plist ..."
-  /usr/bin/python3 - "$CONTENTS/Info.plist" <<'PY'
+  "$PYTHON" - "$CONTENTS/Info.plist" <<'PY'
 import plistlib, sys
 from pathlib import Path
 info = {

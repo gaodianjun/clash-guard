@@ -17,15 +17,16 @@
 import argparse
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
+import clash_guard_compat as compat
+
 HOME = Path.home()
-D = HOME / "Library/Application Support/io.github.clash-verge-rev.clash-verge-rev"
-W = HOME / ".local/share/clash-guard"
+D = compat.verge_dir()
+W = compat.WORK
 PROFILES = D / "profiles.yaml"
 COUNTRY_BEGIN = "/* BEGIN AUTO COUNTRY GROUPS */"
 REQUIRED_VARS = ("MAX_TOTAL_PROXIES", "COUNTRY_GROUPS", "NODE_LABELS",
@@ -61,26 +62,16 @@ process.stdout.write(JSON.stringify(result));
 
 
 def find_node():
-    candidates = [os.environ.get("NODE"), shutil.which("node"),
-                  str(HOME / ".local/bin/node"), "/opt/homebrew/bin/node",
-                  "/usr/local/bin/node", "/usr/bin/node"]
-    for pattern in (".nvm/versions/node/*/bin/node",
-                    ".volta/tools/image/node/*/bin/node",
-                    ".workbuddy/binaries/node/versions/*/bin/node"):
-        try:
-            candidates += [str(p) for p in sorted(HOME.glob(pattern), reverse=True)]
-        except OSError:
-            pass
-    return next((p for p in candidates
-                 if p and Path(p).is_file() and os.access(p, os.X_OK)), None)
+    return compat.node_exe() or None
 
 
 def profile_items():
     """从 profiles.yaml 读出 (uid, type, file)；用 ruby 解析，避免依赖 PyYAML。"""
     script = ('require "yaml";require "json";d=YAML.load_file(ARGV[0]);'
               'print JSON.generate({"current"=>d["current"],"items"=>d["items"]||[]})')
-    out = subprocess.check_output(["ruby", "-e", script, str(PROFILES)],
-                                  text=True, timeout=30)
+    out = subprocess.check_output(
+        compat.ruby_cmd("-e", script, str(PROFILES)), text=True,
+        encoding="utf-8", errors="replace", timeout=30)
     return json.loads(out)
 
 
@@ -118,7 +109,7 @@ def locate(js_arg, sub_arg):
 def yaml_to_json(src, dst):
     script = 'require "yaml";require "json";print JSON.generate(YAML.load_file(ARGV[0]))'
     with dst.open("w", encoding="utf-8") as fh:
-        subprocess.run(["ruby", "-e", script, str(src)], stdout=fh,
+        subprocess.run(compat.ruby_cmd("-e", script, str(src)), stdout=fh,
                        check=True, timeout=60)
 
 
@@ -128,6 +119,7 @@ def main():
     ap.add_argument("--subscription", help="订阅 YAML 路径（默认取 current）")
     args = ap.parse_args()
 
+    compat.setup_console()
     try:
         node = find_node()
         if not node:
@@ -144,7 +136,8 @@ def main():
             yaml_to_json(sub, cfg_json)
             proc = subprocess.run([node, "-e", NODE_SNIPPET, str(js),
                                    str(cfg_json), profile],
-                                  capture_output=True, text=True, timeout=60)
+                                  capture_output=True, text=True, encoding="utf-8",
+                                  errors="replace", timeout=60)
         raw = (proc.stdout or "").strip()
         if not raw:
             raise RuntimeError("node 无输出: " + (proc.stderr or "")[-400:])

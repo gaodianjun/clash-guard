@@ -35,7 +35,6 @@ NODE_LABELS = COUNTRY_DATA['labels'] || {}
 MANAGED_COUNTRY_NAMES = ((COUNTRY_DATA['managed_group_names'] || []) +
                          COUNTRY_GROUPS.map { |g| g['name'] }).compact.uniq
 
-US_GROUP_NAME = (COUNTRY_GROUPS.find { |g| g['loc'] == 'US' } || {})['name'] || '🇺🇸 美国优选'
 HEALTH = 'https://www.gstatic.com/generate_204'
 SELECTORS = ['🚀 节点选择', '🐟 漏网之鱼', '☁️ CloudFlareCDN']
 # 动态兜底组：成员取订阅现有点，不依赖任何节点名快照，订阅更新后自动重建
@@ -225,23 +224,12 @@ COUNTRY_GROUPS.each do |spec|
   legacy_built << spec['name']
 end
 
-# 6b) 智能出口：美国组按延迟实时选最快作第一优先；若「组」这一层短暂误报
-# Error，继续逐个尝试已验证的美国实体；只有美国组和全部美国实体都不可用，
-# 才落到其他国家兜底。这样不会出现美国具体节点明明可用，却因嵌套组一次
-# 健康检查超时而直接切到英国/新加坡的情况。
-smart_built = false
-unless proxy_names.empty?
-  smart_built = true
-  us_spec = COUNTRY_GROUPS.find { |g| g['loc'] == 'US' }
-  us_nodes = ((us_spec || {})['nodes'] || []).select { |n| proxy_names.include?(n) }
-  attrs = if !us_nodes.empty? && us_spec
-    non_us_backup = proxy_names.reject { |n| us_nodes.include?(n) }
-    { 'type' => 'fallback', 'url' => HEALTH, 'interval' => 317, 'lazy' => true,
-      'proxies' => [us_spec['name']] + us_nodes + non_us_backup }
-  else
-    { 'type' => GROUP_TYPE, 'url' => HEALTH, 'interval' => GROUP_INTERVAL,
-      'tolerance' => GROUP_TOLERANCE, 'proxies' => proxy_names.dup }
-  end
+# 默认美国优选；美国缺席时默认全局。其他有效地区都保留在菜单中。
+smart_built = fallback_built
+if smart_built
+  preferred = COUNTRY_GROUPS.find { |g| g['loc'] == 'US' && legacy_built.include?(g['name']) }
+  options = [(preferred && preferred['name']), FALLBACK_GROUP, *legacy_built].compact.uniq
+  attrs = { 'type' => 'select', 'proxies' => options }
   idx = groups.index { |g| g['name'] == SMART_GROUP }
   smart = { 'name' => SMART_GROUP }.merge(attrs)
   idx ? groups[idx] = smart : groups << smart

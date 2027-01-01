@@ -25,3 +25,6 @@ state/
 # 本机配置和订阅数据
 clash-guard-required-config.json
 profiles/
+.workbuddy/
+dist/
+!.github/workflows/release.yml

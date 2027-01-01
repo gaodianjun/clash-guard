@@ -14,6 +14,8 @@ import time
 from urllib.parse import urlencode
 from pathlib import Path
 
+import clash_guard_compat as compat
+
 W = Path(__file__).resolve().parent
 BASE_PATH = W / "probe-all-nodes.py"
 SPEC = importlib.util.spec_from_file_location("probe_base", BASE_PATH)
@@ -57,10 +59,10 @@ def delay_ms(name):
 
 
 def main():
+    compat.setup_console()
     parser = argparse.ArgumentParser()
     parser.add_argument("--plan", type=Path)
     args = parser.parse_args()
-    base.SOCK = base.load_socket()
     data = json.loads(base.api("GET", "/proxies"))["proxies"]
     nodes = base.entity_nodes(data)
     # 探测资格必须绑定到完整链路实体，而不只是易复用的节点名。mihomo API

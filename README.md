@@ -4,7 +4,7 @@
 
 [下载 Windows x64 安装包](https://github.com/gaodianjun/clash-guard/raw/refs/heads/main/installers/ClashGuard-Windows.exe) · [下载 macOS 通用安装包](https://github.com/gaodianjun/clash-guard/raw/refs/heads/main/installers/ClashGuard-macOS.dmg) · [SHA-256 校验清单](installers/SHA256SUMS.txt)
 
-安装包与本次源码一同保存在 `installers/`。原生包不下载、不打包 Python、Ruby 或 Node.js，用户无需安装 Go 或 Swift；更新订阅和实测出口仍要联网。旧实现可在 Git 历史中查阅。macOS 已完成真实订阅维护验证，Windows x64 尚待真机端到端验收。
+当前仓库版本：**2.0.1**。发行模板不带订阅、节点或历史池；这些数据在安装后的本地维护过程中产生。安装包与本次源码一同保存在 `installers/`。原生包不下载、不打包 Python、Ruby 或 Node.js，用户无需安装 Go 或 Swift；更新订阅和实测出口仍要联网。旧实现可在 Git 历史中查阅。macOS 已完成真实订阅维护验证，Windows x64 尚待真机端到端验收。
 
 ## 安装和备份
 

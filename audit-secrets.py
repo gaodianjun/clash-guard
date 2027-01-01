@@ -91,7 +91,12 @@ def check(path: Path, root: Path) -> list[str]:
         if m:
             line = text.count("\n", 0, m.start()) + 1
             hits.append("%s (第 %d 行)" % (label, line))
-    extra = set(IP_RE.findall(text)) - PUBLIC_IPS
+    # NSIS requires a four-component numeric file version. Exclude only the
+    # complete version directive in the installer source, not IPs elsewhere.
+    ip_text = text
+    if path.relative_to(root).as_posix() == 'packaging/windows.nsi':
+        ip_text = re.sub(r'(?m)^VIProductVersion "[0-9]+(?:\.[0-9]+){3}"[ \t]*$', '', text)
+    extra = set(IP_RE.findall(ip_text)) - PUBLIC_IPS
     if extra:
         hits.append("非公共 IPv4: " + ", ".join(sorted(extra)[:5]))
     return hits

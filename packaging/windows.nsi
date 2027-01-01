@@ -1,5 +1,11 @@
 Unicode true
 Name "Clash Guard"
+VIProductVersion "2.0.1.0"
+VIAddVersionKey "ProductName" "Clash Guard"
+VIAddVersionKey "FileDescription" "Clash Guard Setup"
+VIAddVersionKey "FileVersion" "2.0.1"
+VIAddVersionKey "ProductVersion" "2.0.1"
+VIAddVersionKey "LegalCopyright" "MIT License"
 OutFile "ClashGuard-Windows.exe"
 RequestExecutionLevel user
 ShowInstDetails show

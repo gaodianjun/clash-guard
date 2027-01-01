@@ -99,7 +99,7 @@ def build(platform, out):
             (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({
                 'CFBundleIdentifier': 'com.clashguard.installer', 'CFBundleName': '双击安装 Clash Guard',
                 'CFBundleExecutable': 'Setup', 'CFBundlePackageType': 'APPL', 'CFBundleVersion': '1',
-                'CFBundleShortVersionString': '2.0.0', 'LSMinimumSystemVersion': '13.0',
+                'CFBundleShortVersionString': '2.0.1', 'LSMinimumSystemVersion': '13.0',
                 'NSHighResolutionCapable': True}))
             run('codesign', '--force', '--sign', '-', app)
             run('codesign', '--verify', '--deep', '--strict', app)

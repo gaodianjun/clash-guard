@@ -1,30 +1,6 @@
-// Clash Verge Rev — profile enhancement script
-// 生成/维护：本地维护脚本 2026-11-09
-//
-// 目标
-//   1) 国内流量硬直连：订阅里 928 条规则指向「🎯 全球直连」selector，
-//      而该 selector 被切到「🚀 节点选择」，导致国内流量实际走代理。
-//      这里把目标统一改成内建 DIRECT，不再受 UI 选择影响。
-//   2) 补齐订阅未收录的国内域名 + GEOSITE 兜底。
-//   3) 地区专线（2026-11-09 晚新增，推荐）：
-//      上游订阅 的 Worker 会解析节点 WS path 里的 /proxyip=<域名>，
-//      用该地区的反代 IP 池出网。实测 path=/ 时在 SG/US 之间漂移，
-//      path=/proxyip=ProxyIP.US.. 时 5/5 稳定 US/SJC。
-//      因此从订阅现有节点动态派生「地区专线」节点，地区由服务端锁定，
-//      不依赖节点名 —— 订阅更新后节点改名也能自动重建。
-//   4) 旧的「按实测出口国家静态分组」保留为回退选项，但不再作为默认。
-//      订阅节点名会变（订阅节点N -> CF官方优选N，交集 0），
-//      静态名单在下一次订阅更新后会整体失效，故默认改用地区专线。
-//   5) 订阅自带的自动组（自动选择/故障转移/负载均衡）成员按当前全部
-//      可用实体重建，允许超过单批订阅节点数，但实体总数受
-//      MAX_TOTAL_PROXIES 硬顶封顶（默认 50，由必需参数源配置并注入）。
-//      只修正明文 HTTP 健康检查；select 组（含用户手动选择）与自建组不动。
-//   6) 节点统一展示名「地区 + 物理入口」，替换订阅原名与 #n 别名；
-//      名字由 server:port 与实测出口决定，所有组引用同步更新。
-//
-// 幂等：重复执行不会重复插入规则、节点或策略组。
-// 【生产必需 · 勿删】策略组参数文件为 clash-guard-required-config.json（工作区内）。
-// 下方 AUTO 段由国家组维护脚本按实测结果注入，不依赖地区列表实验脚本。
+// Clash Guard：Clash Verge Rev 订阅增强模板。
+// 发行模板不含节点或历史数据。守护仅在本机维护 AUTO 区块；
+// 客户端重建配置时据此恢复已验证的地区组，并更新节点引用。
 
 /* BEGIN AUTO COUNTRY GROUPS */
 var MAX_TOTAL_PROXIES = 50;
@@ -52,16 +28,14 @@ var REGION_LINES = [];
 
 var HEALTH_URL = "https://www.gstatic.com/generate_204";
 var SELECTORS = ["🚀 节点选择", "🐟 漏网之鱼", "☁️ CloudFlareCDN"];
-// 动态兜底组：成员直接取订阅现有点，不依赖任何节点名快照。
-// 订阅节点名会变（订阅节点N -> CF官方优选N），旧的静态国家组会整体失效；
-// 该组随订阅更新自动重建，放在 selector 候选首位，保证任何时候都有可用出口。
+// 兜底组根据当前可用节点重建，不依赖旧节点名。
 var FALLBACK_GROUP = "🌐 全局兜底";
 // 所有自建组统一 url-test：按延迟自动选最低，选具体节点才钉死。
 var GROUP_TYPE = "url-test";
 var GROUP_INTERVAL = 120;
 var GROUP_TOLERANCE = 50;
 
-// 订阅已覆盖 56/81 个常见国内域名，这里只补未收录的 25 个
+// 补充直连规则使用的公共域名。
 var CN_EXTRA = [
   "doubao.com", "deepseek.com", "moonshot.cn", "zhipuai.cn", "minimaxi.com",
   "siliconflow.cn", "volcengine.com", "12306.cn", "gitee.com", "juejin.cn",
@@ -77,9 +51,7 @@ function contains(list, item) {
   return false;
 }
 
-// 自建组识别：「优选」= 旧的静态国家组，「专线」= 新的服务端地区组。
-// 订阅具体节点本身叫「订阅节点N / CF官方优选N」，同样含「优选」，
-// 必须用 proxyNames 排除，否则会被从 selector 候选里误删，无法手动钉死。
+// 节点名也可能包含组名关键字；先排除实际节点，保留手选入口。
 function isManaged(name, proxyNames) {
   return typeof name === "string" &&
          (name.indexOf("优选") !== -1 || name.indexOf("专线") !== -1 ||
@@ -157,7 +129,7 @@ function identityKey(proxy) {
 }
 
 // 软删除按完整链路实体判定，不按名字；同名但地址/UUID/SNI/WS path 不同的新节点不受影响。
-// 若某个历史实体在维护事务中重新三轮验证通过，它会进入 POOL_PROXIES，显式恢复优先于黑名单。
+// 已重新验证的历史实体可从软删除名单恢复。
 function filterPrunedProxies(config) {
   if (!PRUNED_PROXIES || PRUNED_PROXIES.length === 0) return;
   var restored = {}, blocked = {}, i, p, key, src = config.proxies || [], kept = [];
@@ -258,7 +230,7 @@ function main(config, profileName) {
 
   // ---- 2. 补充国内直连规则 ----
   // 插入点 = 最后一条指向「🚀 节点选择」的规则之后。
-  // 这样 9207 条广告拦截规则与所有海外代理规则仍然优先，不会被误伤。
+  // 保留此前规则的匹配优先级。
   if (!contains(rules, "GEOSITE,cn,DIRECT")) {
     var insertAt = -1;
     for (i = 0; i < rules.length; i++) {
@@ -349,7 +321,7 @@ function main(config, profileName) {
   }
   // ---- 4a. 节点总数硬顶：订阅实体在前、POOL_PROXIES 历史池追加在后，
   // 按此顺序优先保留；先给地区派生节点留位，客户端列表不会随订阅批次无限增长。
-  // MAX_TOTAL_PROXIES 由 refresh-country-groups.py 从必需参数源注入 AUTO 区块。
+  // 此限制仅适用于尚未启用已验证节点池的配置。
   var maxTotal = (typeof MAX_TOTAL_PROXIES === "number" &&
                   MAX_TOTAL_PROXIES >= 10 && MAX_TOTAL_PROXIES <= 300)
                  ? Math.floor(MAX_TOTAL_PROXIES) : 50;
@@ -397,10 +369,7 @@ function main(config, profileName) {
   }
 
   // ---- 5. 订阅自带的自动组：成员按当前全部可用实体重建 ----
-  // 订阅原组只引用单批订阅的节点名，订阅换 IP 后大半引用失效（内核会自动
-  // 丢弃），会漏掉历史池补回的已验证实体。只要实体可用就入组，数量允许
-  // 超过单批订阅数；实体总数由 MAX_TOTAL_PROXIES 封顶（默认 50，可配置），
-  // 与 node-identity.py / Ruby 维护脚本同口径。
+  // 自动组引用当前有效节点，包含本轮补回的历史节点。
   // 只动 url-test / fallback / load-balance 三类自动组；select 组（含用户
   // 手动选择）与自建组一律不动。明文 HTTP 健康检查仍只做 URL 修正。
   for (i = 0; i < groups.length; i++) {

@@ -25,7 +25,10 @@ def run(*args, cwd=None):
     subprocess.run(list(map(str, args)), cwd=cwd, check=True)
 
 
-def build(platform, out):
+from offline_runtime import bundle
+
+
+def build(platform, out, cache=None):
     with tempfile.TemporaryDirectory(prefix='clash-guard-build-') as tmp:
         work = Path(tmp)
         image = work / 'volume'
@@ -40,6 +43,7 @@ def build(platform, out):
             shutil.copy2(PKG / 'bootstrap.ps1', payload)
             shutil.copy2(PKG / 'windows.nsi', image)
             run(sys.executable, '-B', ROOT / 'audit-secrets.py', '--root', payload)
+            bundle(platform, payload, cache)
             run(os.environ.get('MAKENSIS', 'makensis'), 'windows.nsi', cwd=image)
             artifact = image / 'ClashGuard-Windows.exe'
         else:
@@ -49,6 +53,7 @@ def build(platform, out):
             shutil.copy2(PKG / 'Install.command', setup)
             setup.chmod(0o755)
             run(sys.executable, '-B', ROOT / 'audit-secrets.py', '--root', image)
+            bundle(platform, payload, cache)
             (payload / 'bin').mkdir()
             bins = []
             for arch in ('arm64', 'x86_64'):
@@ -70,7 +75,7 @@ def build(platform, out):
             (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({
                 'CFBundleIdentifier': 'com.clashguard.installer', 'CFBundleName': '双击安装 Clash Guard',
                 'CFBundleExecutable': 'Setup', 'CFBundlePackageType': 'APPL', 'CFBundleVersion': '1',
-                'CFBundleShortVersionString': '1.1', 'LSMinimumSystemVersion': '13.0',
+                'CFBundleShortVersionString': '1.2.0', 'LSMinimumSystemVersion': '13.0',
                 'NSHighResolutionCapable': True}))
             run('codesign', '--force', '--sign', '-', app)
             run('codesign', '--verify', '--deep', '--strict', app)
@@ -89,5 +94,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('platform', choices=EXTRA)
     parser.add_argument('--out', type=Path, default=ROOT / 'dist')
+    parser.add_argument('--runtime-cache', type=Path, help='Use only pre-downloaded, SHA-256 pinned archives from this directory')
     args = parser.parse_args()
-    build(args.platform, args.out.resolve())
+    build(args.platform, args.out.resolve(), args.runtime_cache)

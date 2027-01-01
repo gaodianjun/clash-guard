@@ -59,13 +59,17 @@ def deploy(candidate, subscription, enhancement):
     """备份并部署脚本、配置、增强脚本。返回本次备份目录。"""
     files = (sorted(SOURCE.glob("*.py")) + sorted(SOURCE.glob("*.rb"))
              + sorted(SOURCE.glob("*.ps1")))
-    files = [f for f in files if f.name != "install.py"]
+    files = [f for f in files if f.name not in ("install.py", "bootstrap.ps1")]
     for extra in ("clash-guard-ctl.sh", "clash-guard-ctl.ps1"):
         if (SOURCE / extra).is_file() and (SOURCE / extra) not in files:
             files.append(SOURCE / extra)
 
+    if compat.IS_MAC:
+        print('[步骤] 试运行分组规则', flush=True)
     verify_enhancement(candidate, subscription)
 
+    if compat.IS_MAC:
+        print('[步骤] 备份旧文件并安装程序', flush=True)
     WORK.mkdir(parents=True, exist_ok=True)
     STATE.mkdir(parents=True, exist_ok=True)
     with ExitStack() as locks:
@@ -113,7 +117,9 @@ def deploy(candidate, subscription, enhancement):
 
 def install_macos(candidate, subscription, enhancement):
     deploy(candidate, subscription, enhancement)
+    print('[步骤] 注册 macOS 后台项', flush=True)
     subprocess.run(["/bin/bash", str(SOURCE / "build-registrar-app.sh")], check=True)
+    print('[步骤] 确认并启动后台守护', flush=True)
     job = f"gui/{os.getuid()}/com.clashguard.agent"
     subprocess.run(["/bin/launchctl", "print", job], check=True, stdout=subprocess.DEVNULL)
     # 已经运行的任务继续执行。kickstart 不使用 -k。
@@ -173,6 +179,8 @@ def install_windows(candidate, subscription, enhancement):
 def install():
     if not compat.IS_WINDOWS and sys.platform != "darwin":
         raise RuntimeError("Clash Guard 守护安装仅支持 macOS 与 Windows")
+    if compat.IS_MAC:
+        print('[步骤] 检查订阅和绑定的分组脚本', flush=True)
     subscription, enhancement, _ = active_profile()
     if not subscription.is_file():
         raise RuntimeError("当前订阅文件尚未下载，请先在 Clash Verge 更新订阅")

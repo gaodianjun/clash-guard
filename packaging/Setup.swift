@@ -27,6 +27,38 @@ func installProcess(backup: URL? = nil) throws -> (Process, FileHandle) {
     return (p, log)
 }
 
+// Only present known, privacy-safe guidance from THIS attempt (never raw YAML, URLs or tokens).
+func diagnostic(_ text: String, _ code: Int32) -> String {
+    let lines = text.components(separatedBy: .newlines)
+    let stage = lines.last { $0.hasPrefix("[步骤] ") }.map { String($0.dropFirst(5)) } ?? "启动安装程序"
+    let rules: [(String, String)] = [
+        ("requiresApproval(2)", "macOS 正在等待批准。请到「系统设置 → 通用 → 登录项（与扩展）」允许「Clash守护定时」，然后点「重试安装」。"),
+        ("请先在 Clash Verge Rev 下载并选中订阅", "还没找到本机的订阅设置。打开 Clash Verge Rev，导入并选中一份远程订阅，等节点列表出现后再重试。"),
+        ("启用一个远程订阅", "请在 Clash Verge Rev 的「订阅」页选中一份远程订阅，再重试。"),
+        ("缺少 Script 扩展", "当前订阅没有绑定分组脚本。打开这份订阅的扩展设置，选择一个空白的「脚本（Script）」并保存，再重试。"),
+        ("绑定了自定义脚本", "当前订阅已绑定你自己的脚本，安装器没有覆盖它。请保留原脚本，为这份订阅另选一个空白脚本后再重试。"),
+        ("订阅文件尚未下载", "当前订阅还没有可用的节点文件。请在 Clash Verge Rev 更新这份订阅，等节点列表出现后再重试。"),
+        ("无法在所选文件夹完成备份", "备份没有完成，原有文件未替换。请检查剩余空间，或点「更改文件夹」选一个可写位置后重试。"),
+        ("守护正在维护节点", "后台正在维护节点。请等本轮完成后再点「重试安装」，不需要停用后台项。"),
+        ("包内文件缺失或损坏", "安装包校验没有通过。请重新获取完整的离线 DMG，再打开安装。"),
+        ("包内软件无法在这台 Mac 上运行", "包内软件未通过本机自检。请查看日志，核对 macOS 版本与芯片类型。"),
+        ("需要系统自带的 Ruby", "这台 Mac 的系统 Ruby 无法读取配置。请查看日志中的 Ruby 错误，无需更改后台权限。"),
+        ("专用运行环境不可用", "之前安装的专用运行环境未通过自检。请保留现有文件，并查看安装日志。"),
+        ("No space left on device", "磁盘空间不足。请腾出空间后重试。"),
+        ("需要 macOS 13", "此版本需要 macOS 13 或更高版本。")
+    ]
+    for line in lines.reversed() {
+        if let match = rules.first(where: { line.contains($0.0) }) { return "失败步骤：\(stage)\n\n\(match.1)" }
+    }
+    return "失败步骤：\(stage)（退出码 \(code)）\n\n暂时无法确定原因。点「查看日志」，找到本次安装的第一处报错。反馈时请隐去订阅链接、密钥和个人路径。"
+}
+func attemptLog(from offset: UInt64) -> String {
+    guard let f = try? FileHandle(forReadingFrom: logURL) else { return "" }
+    defer { f.closeFile() }; let end = f.seekToEndOfFile()
+    f.seek(toFileOffset: max(min(offset, end), end > 65536 ? end - 65536 : 0))
+    return String(decoding: f.readDataToEndOfFile(), as: UTF8.self)
+}
+
 final class Wizard: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 552), styleMask: [.titled, .closable], backing: .buffered, defer: false)
     let title = NSTextField(labelWithString: "安装 Clash Guard")
@@ -57,8 +89,8 @@ final class Wizard: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.center(); window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps:true)
     }
     @objc func selectFolder() {
-        if phase >= 2 { NSWorkspace.shared.open(folder); return }
-        guard phase == 0 else { return }
+        if phase == 2 { NSWorkspace.shared.open(folder); return }
+        guard phase == 0 || phase == 3 else { return }
         let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.allowsMultipleSelection = false; panel.canCreateDirectories = true
         panel.directoryURL = folder; panel.prompt = "使用此文件夹"
         panel.beginSheetModal(for: window) { result in
@@ -67,23 +99,32 @@ final class Wizard: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     @objc func other() { if phase >= 2 { NSWorkspace.shared.open(logURL) } else { NSApp.terminate(nil) } }
     @objc func next() {
-        if phase >= 2 { NSApp.terminate(nil); return }; guard phase == 0 else {return}; phase = 1
-        title.stringValue = "正在安装…"; body.stringValue = "正在检查所需软件、试运行节点分组规则，并开启自动更新。首次安装可能需要下载软件，请保持窗口打开。"
+        if phase == 2 { NSApp.terminate(nil); return }; guard phase == 0 || phase == 3 else {return}; phase = 1
+        title.stringValue = "正在安装…"; body.stringValue = "正在从安装包准备所需软件，不会另外下载。随后会检查分组规则并启用后台守护，请保持窗口打开。"
         bar.isHidden = false; bar.startAnimation(nil); secondary.isEnabled = false; action.isEnabled = false; action.title = "安装中"
         choose.isEnabled = false
         do { let (p,log) = try installProcess(backup: folder); process = p
-            p.terminationHandler = { [weak self] proc in log.closeFile(); DispatchQueue.main.async { self?.finish(proc.terminationStatus == 0) } }; try p.run()
-        } catch { finish(false) }
+            let offset = log.offsetInFile
+            p.terminationHandler = { [weak self] proc in
+                log.closeFile(); let code = proc.terminationStatus
+                let reason = code == 0 ? "" : diagnostic(attemptLog(from: offset), code)
+                DispatchQueue.main.async { self?.finish(code == 0, reason) }
+            }; try p.run()
+        } catch { finish(false, "无法启动安装或打开安装日志：\(error.localizedDescription)") }
     }
-    func finish(_ ok:Bool) { phase = ok ? 2 : 3; process = nil; bar.stopAnimation(nil); bar.isHidden = true
+    func finish(_ ok:Bool, _ reason:String) { phase = ok ? 2 : 3; process = nil; bar.stopAnimation(nil); bar.isHidden = true
         title.stringValue = ok ? "安装完成" : "安装未完成"
-        body.stringValue = ok ? "后台守护已注册。订阅内容变化后会自动维护；每天 12:30 检查是否到期。现在可以关闭向导并推出磁盘映像。" : "请查看安装日志中的最后一条提示。如果系统要求批准，请在「系统设置 → 通用 → 登录项与扩展」中允许后台项，然后重新打开向导。"
-        choose.title = "打开备份位置"; choose.isEnabled = FileManager.default.fileExists(atPath: folder.path)
-        secondary.title = "查看日志"; secondary.isEnabled = true; action.title = "关闭"; action.isEnabled = true
+        body.stringValue = ok ? "后台守护已注册。订阅内容变化后会自动维护；每天 12:30 检查是否到期。现在可以关闭向导并推出磁盘映像。" : reason
+        body.isSelectable = true
+        choose.title = ok ? "打开备份位置" : "更改文件夹…"; choose.isEnabled = !ok || FileManager.default.fileExists(atPath: folder.path)
+        secondary.title = "查看日志"; secondary.isEnabled = FileManager.default.fileExists(atPath: logURL.path); action.title = ok ? "关闭" : "重试安装"; action.isEnabled = true
     }
     func windowShouldClose(_ sender:NSWindow) -> Bool { return phase != 1 }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool { true }
     func applicationShouldTerminate(_ sender:NSApplication) -> NSApplication.TerminateReply { phase == 1 ? .terminateCancel : .terminateNow }
+}
+if CommandLine.arguments.dropFirst().first == "--diagnose-stdin" {
+    print(diagnostic(String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self), 1)); exit(0)
 }
 if CommandLine.arguments.dropFirst().first == "--install" {
     do { let (p,log) = try installProcess(); try p.run(); p.waitUntilExit(); log.closeFile(); print(logURL.path); exit(p.terminationStatus) } catch { print(error); exit(1) }

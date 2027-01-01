@@ -8,14 +8,16 @@ Clash Verge Rev 订阅守护，支持 **macOS** 与 **Windows**。按实测出�
 
 点击上方按钮获取最新安装包，或到 [Releases](https://github.com/gaodianjun/clash-guard/releases) 查看版本说明与 SHA-256 校验清单。Windows 安装包尚待真机端到端验收。它是已有 Clash Verge Rev 的增强工具，不附带客户端、订阅或节点，不需要把订阅交给项目维护者。
 
+> **版本区别**：`v1.1.0` 是旧联网安装版；`v1.2.0` 起提供完整离线安装包，不必先装 Python，也不用打开后再下载运行环境。获取订阅、实测节点仍需联网，不属于下载软件依赖。
+
 1. 首次使用：在 Clash Verge Rev 下载并选中订阅，在这份订阅的扩展设置中选一个空白的「脚本（Script）」。不用写代码。Clash Guard 用它来自动分组；更新已有规则前会留一份原件，方便恢复。如果该位置已有你自己写的规则，安装器会停下来，不会覆盖。重装时不用重复设置。
-2. **Windows 10/11**：开启带密钥的本地 TCP 控制器（如 `127.0.0.1:9097`，不是代理端口），保持内核运行。双击 `ClashGuard-Windows.exe`；若缺 Python、Ruby 或 Node，安装器使用 WinGet 安装，可能弹出系统确认。需要 Microsoft App Installer 和联网能力。
-3. **macOS 13+（Intel / Apple Silicon）**：打开 `ClashGuard-macOS.dmg`，镜像内仅显示「双击安装 Clash Guard」应用，双击后在图形向导中点「开始安装」即可，无需拖拽或打开终端。首次安装会联网下载校验过的私有 Python；找不到 Node 时也会下载，放在 `~/.local/share/clash-guard-runtimes/`。使用系统 Ruby，包内已有双架构后台注册器，无需自行安装 Swift。需要时在系统设置中批准后台项，再运行安装入口。
+2. **Windows 10（1803+）/11，x64**：开启带密钥的本地控制器（如 `127.0.0.1:9097`，不是代理端口），保持 Clash 内核运行，然后双击 `ClashGuard-Windows.exe`。离线包自带 Python、Ruby 和 Node，不使用 WinGet，也不修改系统 PATH。
+3. **macOS 13+（Intel / Apple Silicon）**：打开 `ClashGuard-macOS.dmg`，双击「双击安装 Clash Guard」，再点「开始安装」。同一离线包包含两种芯片所需的 Python、Node 和后台注册器，安装时只展开本机所需的一份，另使用系统 Ruby。无需安装开发工具。需要时在系统设置中批准后台项，再运行安装入口。
 4. 安装完成后，运行下文的 **状态** 和 **自检**。重跑同一个包可修复或升级；停用守护用 **停用**，不会删除订阅、历史池或回滚备份。
 
 测试包未做 Apple Developer ID 公证或 Windows Authenticode 签名。请先与同一 Release 的 `SHA256SUMS.txt` 核对，不要为安装关闭系统安全保护；组织策略禁止未签名软件时请等待签名版本。
 
-**维护者构建**：`python3 -B packaging/build.py macos`（Mac，需 Xcode Command Line Tools）和 `python3 -B packaging/build.py windows`（需 NSIS 3）。打包仅复制明确列出的公共文件。GitHub Actions 手动运行只生成构建产物；推送 `v*` 标签会在双平台构建成功后创建含校验清单的**草稿**。用干净用户验证安装、重装、后台触发及回滚后再正式发布；若更换仓库名，先更新上面两个下载地址。
+**维护者构建**：`python3 -B packaging/build.py macos`（Mac，需 Xcode Command Line Tools）和 `python3 -B packaging/build.py windows`（需 NSIS 3）。维护者的构建机从上游下载锁定版本并验证 SHA-256，再把原版运行时（含第三方许可）随包分发。已有归档可加 `--runtime-cache <目录>` 完全离线构建；摘要或文件不符会中止，不会生成精简联网包。打包仅复制明确列出的公共文件。GitHub Actions 手动运行只生成构建产物；推送 `v*` 标签会在双平台构建成功后创建含校验清单的**草稿**。用干净用户验证安装、重装、后台触发及回滚后再正式发布；若更换仓库名，先更新上面两个下载地址。
 
 ## 安装备份放在哪里？
 

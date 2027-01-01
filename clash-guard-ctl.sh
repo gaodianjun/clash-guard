@@ -9,7 +9,9 @@ REG="$APP/Contents/MacOS/registrar"
 G="$HOME/.local/share/clash-guard-state"
 W="${HOME}/.local/share/clash-guard"
 PY=/usr/bin/python3
-if [[ -x "$HOME/.local/share/clash-guard-runtimes/python/bin/python3" ]]; then
+if [[ -x "$HOME/.local/share/clash-guard-runtimes/offline-1-$(uname -m)/python/bin/python3" ]]; then
+  PY="$HOME/.local/share/clash-guard-runtimes/offline-1-$(uname -m)/python/bin/python3"
+elif [[ -x "$HOME/.local/share/clash-guard-runtimes/python/bin/python3" ]]; then
   PY="$HOME/.local/share/clash-guard-runtimes/python/bin/python3"
 fi
 DOMAIN="gui/$(id -u)/$LABEL"

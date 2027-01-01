@@ -5,7 +5,7 @@ RequestExecutionLevel user
 ShowInstDetails show
 !include "MUI2.nsh"
 !define MUI_WELCOMEPAGE_TITLE "安装 Clash Guard 订阅守护"
-!define MUI_WELCOMEPAGE_TEXT "首次使用：在 Clash Verge Rev 下载并选中订阅，在订阅扩展设置中选一个空白的「脚本（Script）」，不用写代码。Windows 还需开启仅限本机的控制器。以前已配好？直接点「下一步」。$\r$\n$\r$\n向导会试运行节点分组规则。更新规则前会自动留一份原件，方便恢复；不会清空你的节点。首次安装可能需要联网下载软件。"
+!define MUI_WELCOMEPAGE_TEXT "首次使用：在 Clash Verge Rev 下载并选中订阅，在订阅扩展设置中选一个空白的「脚本（Script）」，不用写代码。Windows 还需开启仅限本机的控制器。以前已配好？直接点「下一步」。$\r$\n$\r$\n向导会试运行节点分组规则。更新规则前会自动留一份原件，方便恢复；不会清空你的节点。本安装包适用于 64 位（x64）Windows，所需软件已经随包提供，不会另外下载。"
 !define MUI_FINISHPAGE_TEXT "安装完成。Windows 将在登录后监听订阅文件变化，并在每天 12:30 检查。原有配置与历史节点池会保留。"
 !include "nsDialogs.nsh"
 !include "LogicLib.nsh"
@@ -78,7 +78,7 @@ Section
   InitPluginsDir
   SetOutPath "$PLUGINSDIR\payload"
   File /r "payload/*"
-  DetailPrint "Installing in your current profile. Missing dependencies use Windows Package Manager."
+  DetailPrint "Installing bundled private runtimes; no software will be downloaded."
   nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy RemoteSigned -File "$PLUGINSDIR\payload\bootstrap.ps1"'
   Pop $0
   StrCmp $0 "0" success

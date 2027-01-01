@@ -82,7 +82,19 @@ def _first_executable(candidates):
     return ""
 
 
+def _bundled_root():
+    # Derive from the running interpreter, including pythonw in Scheduled Tasks.
+    exe = Path(sys.executable).absolute()
+    for parent in exe.parents:
+        if parent.name.startswith('offline-') and parent.parent.name == 'clash-guard-runtimes':
+            return parent
+    return None
+
+
 def ruby_exe():
+    root = _bundled_root()
+    if root:
+        return _first_executable([root / 'ruby/bin/ruby.exe' if IS_WINDOWS else '/usr/bin/ruby'])
     candidates = [os.environ.get("RUBY"), os.environ.get("RUBY_HOME"),
                   shutil.which("ruby"), shutil.which("ruby.exe")]
     if IS_WINDOWS:
@@ -124,6 +136,9 @@ def ruby_cmd(*args):
 
 
 def node_exe():
+    root = _bundled_root()
+    if root:
+        return _first_executable([root / ('node/node.exe' if IS_WINDOWS else 'node/bin/node')])
     candidates = [os.environ.get("NODE"), shutil.which("node"), shutil.which("node.exe"),
                   str(HOME / ".local/bin/node")]
     patterns = [

@@ -32,6 +32,17 @@ jobs:
           if (!(Test-Path $exe)) { choco install nsis --yes --no-progress; if ($LASTEXITCODE) { exit $LASTEXITCODE } }
           "MAKENSIS=$exe" >> $env:GITHUB_ENV
       - run: python -B packaging/build.py ${{ matrix.target }}
+      - name: Smoke-test packaged private runtimes on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $test = Join-Path $env:RUNNER_TEMP 'offline-media'
+          & 7z x dist/ClashGuard-Windows.exe "-o$test" -y
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $entry = @(Get-ChildItem $test -Recurse -Filter bootstrap.ps1)
+          if ($entry.Count -ne 1) { throw 'Missing packaged bootstrap' }
+          & powershell.exe -NoProfile -File $entry[0].FullName -CheckRuntimes
+          exit $LASTEXITCODE
       - uses: actions/upload-artifact@v4
         with:
           name: installer-${{ matrix.target }}

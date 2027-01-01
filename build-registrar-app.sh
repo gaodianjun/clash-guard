@@ -46,7 +46,7 @@ if [[ -x "$REG" && -f "$PLIST" ]] && codesign --verify "$APP" &&
     exit 0
   fi
   if [[ "$STATUS" == *'requiresApproval(2)'* ]]; then
-    echo "请在「系统设置 → 通用 → 登录项与扩展」中启用 Clash 守护定时" >&2
+    echo 'requiresApproval(2)：请在「系统设置 → 通用 → 登录项与扩展」中启用 Clash 守护定时' >&2
     exit 1
   fi
 else

@@ -2,9 +2,9 @@
 
 为已有 Clash Verge Rev 补上按实测出口分组、按地区补位及按需后台维护。不是代理客户端，不提供节点或订阅。
 
-[下载 Windows x64 安装包](https://github.com/gaodianjun/clash-guard/raw/refs/heads/main/installers/ClashGuard-Windows.exe) · [下载 macOS 通用安装包](https://github.com/gaodianjun/clash-guard/raw/refs/heads/main/installers/ClashGuard-macOS.dmg) · [SHA-256 校验清单](installers/SHA256SUMS.txt)
+[下载 Windows x64 安装包](https://github.com/gaodianjun/clash-guard/releases/download/v2.1.3/ClashGuard-Windows.exe) · [下载 macOS 通用安装包](https://github.com/gaodianjun/clash-guard/releases/download/v2.1.3/ClashGuard-macOS.dmg) · [SHA-256 校验清单](https://github.com/gaodianjun/clash-guard/releases/download/v2.1.3/SHA256SUMS.txt)
 
-当前安装包版本：**Windows x64 2.1.1，macOS 2.1.0**。发行模板不带订阅、节点或历史池；这些数据在安装后的本地维护过程中产生。安装包与本次源码一同保存在 `installers/`。原生包不下载、不打包 Python、Ruby 或 Node.js，用户无需安装 Go 或 Swift；更新订阅和实测出口仍要联网。旧实现可在 Git 历史中查阅。macOS 已完成真实订阅维护验证，Windows x64 尚待真机端到端验收。
+当前安装包版本：**Windows x64 2.1.3，macOS 2.1.0**。发行模板不带订阅、节点或历史池；这些数据在安装后的本地维护过程中产生。安装包与本次源码一同保存在 `installers/`。原生包不下载、不打包 Python、Ruby 或 Node.js，用户无需安装 Go 或 Swift；更新订阅和实测出口仍要联网。旧实现可在 Git 历史中查阅。macOS 已完成真实订阅维护验证，Windows x64 尚待真机端到端验收。
 
 ## 安装和备份
 

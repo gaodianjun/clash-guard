@@ -347,7 +347,7 @@ func kernel() string {
 func checkKernel(k, p, d string) {
 	ctx, stop := context.WithTimeout(context.Background(), 90*time.Second)
 	defer stop()
-	cmd := exec.CommandContext(ctx, k, "-t", "-f", p, "-d", d)
+	cmd := quietChild(exec.CommandContext(ctx, k, "-t", "-f", p, "-d", d))
 	if e := cmd.Run(); e != nil {
 		fail("内核配置校验失败，拒绝提交")
 	}

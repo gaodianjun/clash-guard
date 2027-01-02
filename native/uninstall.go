@@ -210,7 +210,7 @@ func uninstall(mode string) {
 		})
 	})
 	if errors.Is(e, errDeferred) {
-		fail("守护正在维护，请等本轮结束后重试；未中断正在执行的维护。")
+		panic(fmt.Errorf("守护正在维护，请等本轮结束后重试；未中断正在执行的维护：%w", errDeferred))
 	}
 	ck(e)
 }

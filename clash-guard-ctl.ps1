@@ -9,4 +9,4 @@ switch -Regex ($Action) {
  '^(maintain|维护)$' { [IO.File]::WriteAllText((Join-Path $state 'force-maintain'),''); Start-ScheduledTask -TaskName ClashGuard; return }
  '^(status|状态)$' { Get-ScheduledTask -TaskName ClashGuard,ClashGuardWatch | Select-Object TaskName,State }
 }
-$argv=@($Action);if($Value){$argv+=$Value}; & (Join-Path $work 'guard-core.exe') @argv;exit $LASTEXITCODE
+$argv=@($Action);if($Value){$argv+=$Value}; & (Join-Path $work 'guard-core.exe') @argv | Out-Host;exit $LASTEXITCODE

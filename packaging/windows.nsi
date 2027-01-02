@@ -1,10 +1,10 @@
 Unicode true
 Name "Clash Guard"
-VIProductVersion "2.1.1.0"
+VIProductVersion "2.1.3.0"
 VIAddVersionKey "ProductName" "Clash Guard"
 VIAddVersionKey "FileDescription" "Clash Guard Setup"
-VIAddVersionKey "FileVersion" "2.1.1"
-VIAddVersionKey "ProductVersion" "2.1.1"
+VIAddVersionKey "FileVersion" "2.1.3"
+VIAddVersionKey "ProductVersion" "2.1.3"
 VIAddVersionKey "LegalCopyright" "MIT License"
 OutFile "ClashGuard-Windows.exe"
 RequestExecutionLevel user
@@ -35,6 +35,14 @@ Page custom BackupPage BackupLeave
 !insertmacro MUI_PAGE_LICENSE "payload/LICENSE"
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
+Var UnTitle
+Var UnResult
+!insertmacro MUI_UNPAGE_INSTFILES
+!define MUI_FINISHPAGE_TITLE "$UnTitle"
+!define MUI_FINISHPAGE_TEXT "$UnResult"
+!define MUI_FINISHPAGE_BUTTON "关闭"
+!define MUI_FINISHPAGE_NOREBOOTSUPPORT
+!insertmacro MUI_UNPAGE_FINISH
 !insertmacro MUI_LANGUAGE "SimpChinese"
 Function BackgroundPage
   !insertmacro MUI_HEADER_TEXT "后台任务与触发条件" "安装前请确认以下行为。取消即可退出。"
@@ -113,7 +121,7 @@ success:
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClashGuard" "DisplayIcon" "$LOCALAPPDATA\ClashGuard-Uninstall\Uninstall.exe"
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClashGuard" "NoModify" 1
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClashGuard" "NoRepair" 1
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClashGuard" "DisplayVersion" "2.1.1"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClashGuard" "DisplayVersion" "2.1.3"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClashGuard" "UninstallString" '"$LOCALAPPDATA\ClashGuard-Uninstall\Uninstall.exe"'
   IfErrors unentry_failed
   IfFileExists "$LOCALAPPDATA\ClashGuard-Uninstall\Uninstall.exe" 0 unentry_failed
@@ -151,22 +159,40 @@ uninstall_now:
   InitPluginsDir
   SetOutPath "$PLUGINSDIR"
   File "/oname=guard-uninstall-core.exe" "payload/bin/guard-core.exe"
-  nsExec::ExecToStack '"$PLUGINSDIR\guard-uninstall-core.exe" uninstall $0'
+  ; Use the exit status only: narrow console output is not Unicode UI text.
+  nsExec::Exec '"$PLUGINSDIR\guard-uninstall-core.exe" uninstall $0'
   Pop $1
-  Pop $2
   StrCmp $1 "0" un_ok
-  MessageBox MB_OK|MB_ICONSTOP "卸载未完成，请保留卸载入口并重试。$\r$\n$2"
+  StrCpy $UnTitle "卸载未完成"
+  StrCpy $UnResult "卸载入口已保留。请稍后重试（返回码 $1）。"
+  StrCmp $1 "75" 0 +2
+  StrCpy $UnResult "守护正在维护节点，本次没有卸载。请等维护结束后再试。"
   SetErrorLevel 1
-  Abort
+  Goto un_done
 un_ok:
+  ClearErrors
   Delete "$SMPROGRAMS\卸载 Clash Guard.lnk"
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClashGuard"
   Delete "$LOCALAPPDATA\ClashGuard-Uninstall\Uninstall.exe"
   RMDir "$LOCALAPPDATA\ClashGuard-Uninstall"
-  MessageBox MB_OK "$2"
+  StrCpy $UnTitle "卸载完成"
+  StrCpy $UnResult "守护后台任务已移除，历史节点池已保留。"
+  StrCmp $0 "delete-pool" 0 +2
+  StrCpy $UnResult "守护后台任务已移除，当前历史节点池已删除。"
+  StrCpy $UnResult "$UnResult$\r$\n原始订阅、既有备份和用户修改过的脚本不受影响。请在 Clash Verge Rev 重新加载配置。"
+  IfFileExists "$SMPROGRAMS\卸载 Clash Guard.lnk" un_partial
+  IfFileExists "$LOCALAPPDATA\ClashGuard-Uninstall\Uninstall.exe" un_partial
+  ReadRegStr $3 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClashGuard" "DisplayName"
+  StrCmp $3 "" 0 un_partial
+  SetErrorLevel 0
+  Goto un_done
+un_partial:
+  StrCpy $UnTitle "守护已卸载，卸载入口未清理完"
+  SetErrorLevel 2
   Goto un_done
 cancel_uninstall:
+  StrCpy $UnTitle "已取消卸载"
+  StrCpy $UnResult "未对守护或节点池进行更改。"
   SetErrorLevel 2
-  Abort
 un_done:
 SectionEnd

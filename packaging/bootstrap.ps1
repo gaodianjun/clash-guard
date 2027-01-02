@@ -6,6 +6,7 @@ try {
   $exe=Join-Path $PSScriptRoot 'bin\guard-core.exe'
   & $exe selftest (Join-Path $PSScriptRoot 'templates\profile-enhancement.template.js') | Out-Null
   if ($LASTEXITCODE -or $CheckRuntimes) { exit $LASTEXITCODE }
-  & $exe install $PSScriptRoot
+  # Out-Host keeps a GUI-subsystem native process in the synchronous pipeline.
+  & $exe install $PSScriptRoot | Out-Host
   exit $LASTEXITCODE
 } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }

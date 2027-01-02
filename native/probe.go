@@ -229,7 +229,7 @@ func startProbe(ctx context.Context, all []*candidate, dir string, k string) *is
 		l.Close()
 	}
 	sockets = nil
-	cmd := exec.CommandContext(ctx, exe, "-d", dir, "-f", p)
+	cmd := quietChild(exec.CommandContext(ctx, exe, "-d", dir, "-f", p))
 	pr.cmd = cmd
 	ck(cmd.Start())
 	go func() { pr.done <- cmd.Wait() }()

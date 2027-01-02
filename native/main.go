@@ -31,14 +31,14 @@ func escaped(s string) string {
 func cmd(name string, args ...string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	p := exec.CommandContext(ctx, name, args...)
+	p := quietChild(exec.CommandContext(ctx, name, args...))
 	p.Stdout = os.Stdout
 	p.Stderr = os.Stderr
 	ck(p.Run())
 }
 func winRegister(src string) {
 	// whoami may emit OEM bytes, corrupting non-ASCII account names in task XML.
-	user := strings.TrimSpace(string(must(exec.Command(join(os.Getenv("SystemRoot"), "System32/WindowsPowerShell/v1.0/powershell.exe"), "-NoProfile", "-NonInteractive", "-Command", `[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false);[Console]::Write([System.Security.Principal.WindowsIdentity]::GetCurrent().Name)`).Output())))
+	user := strings.TrimSpace(string(must(quietChild(exec.Command(join(os.Getenv("SystemRoot"), "System32/WindowsPowerShell/v1.0/powershell.exe"), "-NoProfile", "-NonInteractive", "-Command", `[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false);[Console]::Write([System.Security.Principal.WindowsIdentity]::GetCurrent().Name)`)).Output())))
 	for _, item := range [][3]string{{"ClashGuard", "clash-guard-task.xml.example", join(work, winBinary())}, {"ClashGuardWatch", "clash-guard-watch.xml.example", join(work, "clash-guard-watch-win.ps1")}} {
 		v := string(read(join(src, "templates", item[1])))
 		v = strings.NewReplacer("__USER__", escaped(user), "__WORK__", escaped(work), "__WORKER__", escaped(item[2]), "__POWERSHELL__", escaped(join(os.Getenv("SystemRoot"), "System32/WindowsPowerShell/v1.0/powershell.exe")), "__PYTHON__", escaped(item[2])).Replace(v)
@@ -50,7 +50,7 @@ func winRegister(src string) {
 		ck(binaryWrite(tmp, v))
 		ck(tmp.Close())
 		if item[0] == "ClashGuardWatch" {
-			exec.Command("schtasks", "/End", "/TN", item[0]).Run()
+			quietChild(exec.Command("schtasks", "/End", "/TN", item[0])).Run()
 		}
 		cmd("schtasks", "/Create", "/TN", item[0], "/XML", tmp.Name(), "/F")
 	}

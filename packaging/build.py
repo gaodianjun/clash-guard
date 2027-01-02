@@ -28,7 +28,8 @@ def core(platform, payload, work):
     binaries = []
     for arch in (['amd64'] if platform == 'windows' else ['amd64', 'arm64']):
         target = (d / 'guard-core.exe') if platform == 'windows' else (work / ('core-' + arch))
-        subprocess.run(['go', 'build', '-mod=readonly', '-trimpath', '-ldflags=-s -w', '-o', str(target), '.'], cwd=native, check=True,
+        flags = '-s -w -H=windowsgui' if platform == 'windows' else '-s -w'
+        subprocess.run(['go', 'build', '-mod=readonly', '-trimpath', '-ldflags=' + flags, '-o', str(target), '.'], cwd=native, check=True,
                        env={**os.environ, 'GOOS': 'windows' if platform == 'windows' else 'darwin', 'GOARCH': arch, 'CGO_ENABLED': '0'})
         binaries.append(target)
     if platform == 'macos':

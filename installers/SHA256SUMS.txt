@@ -1,2 +1,2 @@
-e82acf7938a8a47a22862769302fab68407084222e673f0dc1ef1426d78dc40e  ClashGuard-Windows.exe
+ba86de26db4df844ecf2ea3e9ebb47e7458784f7520aa9042f596222bf33d0ef  ClashGuard-Windows.exe
 eac48b9a3f85b8bf8c4396733cda0d7fca311d9559d368f063422b37648c7a2b  ClashGuard-macOS.dmg

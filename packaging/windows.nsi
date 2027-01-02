@@ -1,18 +1,23 @@
 Unicode true
 Name "Clash Guard"
-VIProductVersion "2.1.0.0"
+VIProductVersion "2.1.1.0"
 VIAddVersionKey "ProductName" "Clash Guard"
 VIAddVersionKey "FileDescription" "Clash Guard Setup"
-VIAddVersionKey "FileVersion" "2.1.0"
-VIAddVersionKey "ProductVersion" "2.1.0"
+VIAddVersionKey "FileVersion" "2.1.1"
+VIAddVersionKey "ProductVersion" "2.1.1"
 VIAddVersionKey "LegalCopyright" "MIT License"
 OutFile "ClashGuard-Windows.exe"
 RequestExecutionLevel user
 ShowInstDetails show
 !include "MUI2.nsh"
 !define MUI_WELCOMEPAGE_TITLE "安装 Clash Guard 订阅守护"
-!define MUI_WELCOMEPAGE_TEXT "首次使用：在 Clash Verge Rev 下载并选中订阅，在订阅扩展设置中选一个空白的「脚本（Script）」，不用写代码。Windows 还需开启仅限本机的控制器。以前已配好？直接点「下一步」。$\r$\n$\r$\n向导会试运行节点分组规则。更新规则前会自动留一份原件，方便恢复；不会清空你的节点。本安装包适用于 64 位（x64）Windows，所需软件已经随包提供，不会另外下载。"
-!define MUI_FINISHPAGE_TEXT "安装完成。Windows 将在登录后监听订阅文件变化，并在每天 12:30 检查。原有配置与历史节点池会保留。"
+!define MUI_WELCOMEPAGE_TEXT "首次使用：在 Clash Verge Rev 下载并选中订阅，在订阅扩展设置中选一个空白的「脚本（Script）」，不用写代码。保持 Clash Verge Rev 运行即可；安装器自动连接本机控制通道，不用设置端口或密钥。以前已配好？直接点「下一步」。$\r$\n$\r$\n向导会试运行节点分组规则。更新规则前会自动留一份原件，方便恢复；不会清空你的节点。本安装包适用于 64 位（x64）Windows，所需软件已经随包提供，不会另外下载。"
+Var SetupTitle
+Var SetupResult
+!define MUI_FINISHPAGE_TITLE "$SetupTitle"
+!define MUI_FINISHPAGE_TEXT "$SetupResult"
+!define MUI_FINISHPAGE_BUTTON "关闭"
+!define MUI_FINISHPAGE_NOREBOOTSUPPORT
 !include "nsDialogs.nsh"
 !include "LogicLib.nsh"
 !insertmacro MUI_PAGE_WELCOME
@@ -88,26 +93,49 @@ Section
   nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy RemoteSigned -File "$PLUGINSDIR\payload\bootstrap.ps1"'
   Pop $0
   StrCmp $0 "0" success
-  DetailPrint "Setup failed ($0). Expand Details for the cause. Your previous backups are kept."
+  StrCpy $SetupTitle "安装未完成"
+  StrCpy $SetupResult "未能确认守护安装成功（返回码 $0）。请确认客户端和内核已运行、当前远程订阅已绑定空白脚本，然后重试。"
+  StrCmp $0 "81" 0 +2
+  StrCpy $SetupResult "无法连接本机 Clash Verge Rev。请打开客户端并启动内核再重试；不需要手动配置控制器端口。"
+  StrCmp $0 "75" 0 +2
+  StrCpy $SetupResult "守护正在维护节点，本次安装暂缓。若上一次已经安装成功，无需再装。"
   SetErrorLevel 1
-  Abort
+  Goto setup_done
 success:
   SetShellVarContext current
+  ; Current-user Programs and Features entry, in the native x64 registry view.
+  SetRegView 64
   SetOutPath "$LOCALAPPDATA\ClashGuard-Uninstall"
   ClearErrors
   WriteUninstaller "$LOCALAPPDATA\ClashGuard-Uninstall\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\卸载 Clash Guard.lnk" "$LOCALAPPDATA\ClashGuard-Uninstall\Uninstall.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClashGuard" "DisplayName" "Clash Guard 订阅守护"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClashGuard" "DisplayVersion" "2.1.0"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClashGuard" "DisplayIcon" "$LOCALAPPDATA\ClashGuard-Uninstall\Uninstall.exe"
+  WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClashGuard" "NoModify" 1
+  WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClashGuard" "NoRepair" 1
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClashGuard" "DisplayVersion" "2.1.1"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClashGuard" "UninstallString" '"$LOCALAPPDATA\ClashGuard-Uninstall\Uninstall.exe"'
-  IfErrors 0 +3
-  SetErrorLevel 1
-  Abort "卸载入口创建失败，请重新安装。"
-  DetailPrint "Clash Guard deployed. Scheduled task: ClashGuard."
+  IfErrors unentry_failed
+  IfFileExists "$LOCALAPPDATA\ClashGuard-Uninstall\Uninstall.exe" 0 unentry_failed
+  IfFileExists "$SMPROGRAMS\卸载 Clash Guard.lnk" 0 unentry_failed
+  ReadRegStr $1 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClashGuard" "DisplayName"
+  StrCmp $1 "Clash Guard 订阅守护" 0 unentry_failed
+  ReadRegStr $1 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClashGuard" "UninstallString"
+  StrCmp $1 '"$LOCALAPPDATA\ClashGuard-Uninstall\Uninstall.exe"' 0 unentry_failed
+  StrCpy $SetupTitle "安装成功"
+  StrCpy $SetupResult "Clash Guard 已生效：订阅监听已启动，每日检查任务已注册，卸载入口已创建。可从控制面板「程序和功能」卸载。首次分组在后台进行，点击「关闭」即可。"
+  SetErrorLevel 0
+  Goto setup_done
+unentry_failed:
+  StrCpy $SetupTitle "守护已安装，卸载入口未就绪"
+  StrCpy $SetupResult "后台任务和监听已通过检查。只有卸载入口创建失败；关闭后可重新运行安装包以补齐。"
+  SetErrorLevel 2
+setup_done:
 SectionEnd
 
 Section "Uninstall"
   SetShellVarContext current
+  SetRegView 64
   IfSilent cancel_uninstall
   MessageBox MB_YESNOCANCEL|MB_ICONQUESTION|MB_DEFBUTTON1 "要保留历史节点池吗？$\r$\n是：卸载并保留，重装可复用（推荐）。$\r$\n否：卸载并删除当前节点池。$\r$\n取消：不修改。原始订阅、Clash Verge Rev 和既有备份不会删除。" IDYES keep_pool IDNO confirm_purge
   Goto cancel_uninstall

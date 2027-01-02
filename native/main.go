@@ -37,7 +37,8 @@ func cmd(name string, args ...string) {
 	ck(p.Run())
 }
 func winRegister(src string) {
-	user := strings.TrimSpace(string(must(exec.Command("whoami").Output())))
+	// whoami may emit OEM bytes, corrupting non-ASCII account names in task XML.
+	user := strings.TrimSpace(string(must(exec.Command(join(os.Getenv("SystemRoot"), "System32/WindowsPowerShell/v1.0/powershell.exe"), "-NoProfile", "-NonInteractive", "-Command", `[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false);[Console]::Write([System.Security.Principal.WindowsIdentity]::GetCurrent().Name)`).Output())))
 	for _, item := range [][3]string{{"ClashGuard", "clash-guard-task.xml.example", join(work, winBinary())}, {"ClashGuardWatch", "clash-guard-watch.xml.example", join(work, "clash-guard-watch-win.ps1")}} {
 		v := string(read(join(src, "templates", item[1])))
 		v = strings.NewReplacer("__USER__", escaped(user), "__WORK__", escaped(work), "__WORKER__", escaped(item[2]), "__POWERSHELL__", escaped(join(os.Getenv("SystemRoot"), "System32/WindowsPowerShell/v1.0/powershell.exe")), "__PYTHON__", escaped(item[2])).Replace(v)
@@ -54,6 +55,8 @@ func winRegister(src string) {
 		cmd("schtasks", "/Create", "/TN", item[0], "/XML", tmp.Name(), "/F")
 	}
 	cmd("schtasks", "/Run", "/TN", "ClashGuardWatch")
+	// /Run acknowledges a request, not that the listener survived startup.
+	cmd(join(os.Getenv("SystemRoot"), "System32/WindowsPowerShell/v1.0/powershell.exe"), "-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference='Stop';$w=Join-Path $HOME '.local\share\clash-guard';$s=New-Object -ComObject Schedule.Service;$s.Connect();$r=$s.GetFolder('\');$a=$r.GetTask('ClashGuard');$b=$r.GetTask('ClashGuardWatch');if(!$a.Enabled -or !$b.Enabled -or $a.Definition.Actions.Item(1).Path -ne (Join-Path $w 'guard-core.exe') -or $b.Definition.Actions.Item(1).WorkingDirectory -ne $w){throw 'Registration check failed'};for($i=0;$i -lt 30 -and $b.State -ne 4;$i++){Start-Sleep -Milliseconds 250};Start-Sleep -Seconds 2;if($b.State -ne 4){throw 'Subscription watcher did not remain running'}`)
 }
 func binaryWrite(f *os.File, s string) error {
 	v := append([]uint16{0xfeff}, utf16.Encode([]rune(s))...)
@@ -93,9 +96,9 @@ func install(src string) {
 func installLocked(src string) {
 	a := active()
 	sub := yamlMap(a.sub)
-	if runtime.GOOS == "windows" && !mainCtrl().alive() {
-		fail("请开启本机控制器并启动 Clash 内核")
-	}
+	if runtime.GOOS == "windows" {
+		_ = mainCtrl()
+	} // Discovery verifies /version before writing any install files.
 	kernel()
 	tmpl := string(read(join(src, "templates/profile-enhancement.template.js")))
 	orig := ""
@@ -297,6 +300,9 @@ func run(args []string) {
 func main() {
 	if e := safe(func() { run(os.Args[1:]) }); e != nil {
 		fmt.Fprintln(os.Stderr, "操作未完成：", e)
+		if errors.Is(e, errNoWindowsController) {
+			os.Exit(81)
+		}
 		if errors.Is(e, errDeferred) {
 			os.Exit(75)
 		}

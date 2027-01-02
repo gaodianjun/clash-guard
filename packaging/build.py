@@ -35,7 +35,7 @@ def core(platform, payload, work):
         run('lipo', '-create', *binaries, '-output', d / 'guard-core')
         run('codesign', '--force', '--sign', '-', d / 'guard-core')
     legal = payload / 'licenses'; legal.mkdir()
-    modules = subprocess.check_output(['go','list','-deps','-f','{{with .Module}}{{if not .Main}}{{.Path}}|{{.Dir}}{{end}}{{end}}','.'], cwd=native, text=True)
+    modules = subprocess.check_output(['go','list','-deps','-f','{{with .Module}}{{if not .Main}}{{.Path}}|{{.Dir}}{{end}}{{end}}','.'], cwd=native, text=True, env={**os.environ, 'GOOS': 'windows' if platform == 'windows' else 'darwin', 'GOARCH':'amd64','CGO_ENABLED':'0'})
     for line in sorted(set(modules.splitlines())):
         if not line.strip(): continue
         name, directory = line.split('|', 1)

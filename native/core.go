@@ -242,7 +242,9 @@ type controller struct {
 func ctrl(kind, addr, secret string) controller {
 	tr := &http.Transport{MaxIdleConnsPerHost: 8}
 	base := "http://localhost"
-	if kind == "unix" {
+	if kind == "pipe" {
+		tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) { return dialLocalPipe(ctx, addr) }
+	} else if kind == "unix" {
 		tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "unix", addr)
 		}
@@ -259,7 +261,13 @@ func ctrl(kind, addr, secret string) controller {
 	}
 	return controller{&http.Client{Transport: tr, Timeout: 18 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, base, secret}
 }
+
+var errNoWindowsController = errors.New("未能连接正在运行的 Clash Verge Rev；请启动客户端并启用内核后重试，无需另外开启网络端口")
+
 func mainCtrl() controller {
+	if runtime.GOOS == "windows" {
+		return windowsController()
+	}
 	for _, n := range []string{"config.yaml", "clash-verge.yaml"} {
 		p := join(verge, n)
 		if !exists(p) {
